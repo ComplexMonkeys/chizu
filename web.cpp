@@ -24,20 +24,29 @@ struct App {
   void show(View next, int chosen) {
     next = chizu.clamped(next);
     if (!next.level) chosen = -1;
-    if (next.area != view.area || next.level != view.level || chosen != focus.chosen) scene = chizu.layout(next.area, next.level, chosen);
+    if (next.area != view.area || next.level != view.level || chosen != focus.chosen) scene = chizu.layout(next.area, next.level, chosen), focus.dot = nullptr;
     view = next, focus.chosen = chosen;
   }
   void show(View next) { show(next, focus.chosen); }
 
   void scroll(int top) { focus.top = std::clamp(top, 0, std::max(0, int(chizu.places.size()) - kRows)); }
 
+  // how far the pointer is from a spot on the map
+  int distance(Point p, Point spot) const { return std::max(std::abs(spot.x - view.from.x - p.x), std::abs(spot.y - view.from.y - p.y)); }
+
   // what is under the pointer, see Focus
   int at(Point p) const {
     if (p.x >= kMapW) return panelAt(p, int(chizu.places.size()), focus.top);
     int best = -1, reach = 6;
-    for (const Mark& pin : scene.pins)
-      if (const int d = std::max(std::abs(pin.at.x - view.from.x - p.x), std::abs(pin.at.y - view.from.y - p.y)); d < reach) reach = d, best = pin.place + 3;
+    for (const Mark& pin : scene.pins) if (const int d = distance(p, pin.at); d < reach) reach = d, best = pin.place + 3;
     return best;
+  }
+
+  void point(Point p) {
+    focus.on = at(p), focus.dot = nullptr;
+    if (focus.on >= 0 || p.x >= kMapW) return;
+    int reach = 6;
+    for (const Dot& dot : scene.dots) if (const int d = distance(p, dot.at); d < reach) reach = d, focus.dot = dot.town;
   }
 
   // one step in or out, the spot under the pointer stays where it is
@@ -85,11 +94,11 @@ struct App {
 
   void press(Point p) {
     pressed = p, start = view.from, startTop = focus.top, down = true, moved = false;
-    focus.on = at(p), focus.held = true;
+    point(p), focus.held = true;
   }
 
   void move(Point p) {
-    if (!down) { focus.on = at(p); return; }
+    if (!down) return point(p);
     if (std::hypot(p.x - pressed.x, p.y - pressed.y) > 3) moved = true;
     if (onList(pressed)) {
       if (!moved) return;
@@ -98,7 +107,7 @@ struct App {
       scroll(startTop + rows), focus.on = -1;
     } else if (pressed.x >= kMapW) focus.held = at(p) == focus.on;
     else if (moved) {
-      focus.on = -1;
+      focus.on = -1, focus.dot = nullptr;
       if (view.level) show({view.level, view.area, {start.x + pressed.x - p.x, start.y + pressed.y - p.y}});
     }
   }
@@ -107,10 +116,10 @@ struct App {
     const bool button = pressed.x >= kMapW && !onList(pressed);
     if (down && (button ? at(p) >= 0 && at(p) == focus.on : !moved)) click(p);
     cancel();
-    focus.on = at(p);
+    point(p);
   }
 
-  void cancel() { down = moved = false, focus.on = -1, focus.held = false; }
+  void cancel() { down = moved = false, focus.on = -1, focus.dot = nullptr, focus.held = false; }
 
   const uint32_t* draw() {
     chizu.draw(canvas, view, scene, focus);

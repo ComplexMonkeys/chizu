@@ -225,7 +225,7 @@ struct Canvas {
 
 int Canvas::width(string_view s) { return Canvas{{}}.text(0, 0, s, Ink, 0); }
 
-struct Dot { Point at; int size; };
+struct Dot { Point at; int size; const Town* town; };
 struct Label { Point at; string_view name; Color color; };
 struct Mark { Point at; bool small; int place; };
 struct Scene { std::vector<Dot> dots; std::vector<Label> labels; std::vector<Mark> pins; };
@@ -233,8 +233,8 @@ struct Scene { std::vector<Dot> dots; std::vector<Label> labels; std::vector<Mar
 // what is on screen, from is the map position of the top left corner
 struct View { int level = 0, area = 0; Point from{}; };
 
-// what the user is doing: on is what the pointer is on, 0-2 = buttons, 3 and up = visited towns
-struct Focus { int on = -1; bool held = false; int chosen = -1, top = 0; };
+// what the user is doing: on is what the pointer is on, 0-2 = buttons, 3 and up = visited towns, dot is for towns not visited
+struct Focus { int on = -1; const Town* dot = nullptr; bool held = false; int chosen = -1, top = 0; };
 
 constexpr int kButtonY = 34, kButtonStep = 16, kListY = 158, kListStep = 10, kRows = 15, kScrollX = kW - 5;
 
@@ -313,7 +313,7 @@ struct Chizu {
 
   Scene layout(int area, int level, int chosen = -1) const;
   void drawMap(Canvas& c, int level, Point from, Box to) const;
-  void drawHint(Canvas& c, const View& v, int place) const;
+  void drawHint(Canvas& c, const View& v, const Town& t, int place = -1) const;
   void drawPanel(Canvas& c, const View& v, const Focus& focus) const;
   void draw(Canvas& c, const View& v, const Scene& scene, const Focus& focus) const;
 };
@@ -357,7 +357,7 @@ Scene Chizu::layout(int area, int level, int chosen) const {
   for (const Mark& pin : scene.pins) add(pin.at);
   std::vector<const Town*> capitals;
   for (const Town& t : atlas.towns)
-    if (const Point p = find(t); t.capital && inner.contains(p) && !crowded(p, 6)) add(p), scene.dots.push_back({p, 3}), capitals.push_back(&t);
+    if (const Point p = find(t); t.capital && inner.contains(p) && !crowded(p, 6)) add(p), scene.dots.push_back({p, 3, &t}), capitals.push_back(&t);
   // the chosen town always gets its name, whatever is under it goes away
   if (!scene.pins.empty() && scene.pins[0].place == chosen && !label(scene.pins[0].at, places[chosen].name, White) && label(scene.pins[0].at, places[chosen].name, White, true)) {
     const Box name = used.back();
@@ -372,9 +372,11 @@ Scene Chizu::layout(int area, int level, int chosen) const {
   // largest first, well apart and never under a name
   for (const Town& t : atlas.towns) {
     if (t.people <= 50000) break;
+    // districts are sometimes in the wrong place
+    if (t.kind == "-") continue;
     const Point p = find(t);
     const auto covers = [&](const Box& b) { return p.x >= b.x0 - 2 && p.x <= b.x1 && p.y >= b.y0 - 2 && p.y <= b.y1; };
-    if (inner.contains(p) && !crowded(p, 24) && std::ranges::none_of(used, covers)) spots.push_back(p), scene.dots.push_back({p, 2});
+    if (inner.contains(p) && !crowded(p, 24) && std::ranges::none_of(used, covers)) spots.push_back(p), scene.dots.push_back({p, 2, &t});
   }
   return scene;
 }
@@ -443,7 +445,7 @@ void Chizu::drawPanel(Canvas& c, const View& v, const Focus& focus) const {
   c.text(x, 94, "UNLOCKED", Muted);
   c.text(x, 103, (opened < 10 ? "0" : "") + std::to_string(opened) + "/47", White, 2);
   for (int i = 0; i < 47; ++i) c.rect(x + i % 12 * 5, 119 + i / 12 * 5, 4, 4, i < opened ? Green : Off);
-  c.text(x, 148, "VISITED", Muted);
+  c.text(x, 148, "VISITED PLACES", Muted);
   const int end = std::min(count, focus.top + kRows);
   for (int i = focus.top; i < end; ++i) {
     const int y = kListY + (i - focus.top) * kListStep;
@@ -466,20 +468,20 @@ void Chizu::drawPanel(Canvas& c, const View& v, const Focus& focus) const {
   c.rect(kScrollX, kListY + (length - bar) * focus.top / (count - kRows), 2, bar, Green);
 }
 
-// pin and name of the town under the pointer, on top of everything else
-void Chizu::drawHint(Canvas& c, const View& v, int place) const {
-  const Town& t = places[place];
+// name of the town under the pointer, on top of everything else, visited towns show their pin too
+void Chizu::drawHint(Canvas& c, const View& v, const Town& t, int place) const {
   Point p = spot(t, v.level);
   p = {p.x - v.from.x, p.y - v.from.y};
   if (p.x < 0 || p.y < 0 || p.x >= kMapW || p.y >= kMapH) return;
-  const string& tag = tags[place];
+  const bool visited = place >= 0;
+  const string_view tag = visited ? string_view(tags[place]) : "";
   const int name = Canvas::width(t.name), w = name + 8 + (tag.empty() ? 0 : Canvas::width(tag) + 4), h = 11;
   const int x = p.x + 6 + w < kMapW ? p.x + 6 : p.x - 5 - w, y = std::clamp(p.y - h / 2, 1, kMapH - h - 1);
   c.rect(x, y, w, h, Ink);
-  c.frame(x, y, w, h, Pin, Pin);
+  c.frame(x, y, w, h, visited ? Pin : Muted, visited ? Pin : Muted);
   c.text(x + 4, y + 3, t.name, White);
   c.text(x + 8 + name, y + 3, tag, Muted);
-  drawPins(c, {{p, !v.level, place}}, {0, 0}, place);
+  if (visited) drawPins(c, {{p, !v.level, place}}, {0, 0}, place);
 }
 
 void Chizu::draw(Canvas& c, const View& v, const Scene& scene, const Focus& focus) const {
@@ -488,7 +490,7 @@ void Chizu::draw(Canvas& c, const View& v, const Scene& scene, const Focus& focu
     drawMap(c, v.level, v.from, {0, 0, kMapW, kMapH});
     for (const Dot& d : scene.dots) {
       const Point p = local(d.at);
-      c.rect(p.x - 1, p.y - 1, d.size + 2, d.size + 2, Ink), c.rect(p.x, p.y, d.size, d.size, Text);
+      c.rect(p.x - 1, p.y - 1, d.size + 2, d.size + 2, Ink), c.rect(p.x, p.y, d.size, d.size, d.town == focus.dot ? Green : Text);
     }
     for (const Label& l : scene.labels) {
       const Point p = local(l.at);
@@ -504,6 +506,7 @@ void Chizu::draw(Canvas& c, const View& v, const Scene& scene, const Focus& focu
     }
   }
   drawPins(c, scene.pins, v.from, focus.chosen);
-  if (focus.on >= 3) drawHint(c, v, focus.on - 3);
+  if (focus.on >= 3) drawHint(c, v, places[focus.on - 3], focus.on - 3);
+  else if (focus.dot) drawHint(c, v, *focus.dot);
   drawPanel(c, v, focus);
 }
