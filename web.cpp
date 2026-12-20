@@ -1,0 +1,138 @@
+// browser version: index.html sends the input here and shows the pixels
+#include <emscripten.h>
+
+#include <memory>
+
+#include "chizu.hpp"
+
+// cursor names are in the same order in index.html
+enum Cursor { Arrow, Hand, ZoomIn, Grab, Grabbing };
+
+struct App {
+  Chizu chizu;
+  View view;
+  Scene scene;
+  Canvas canvas;
+  Focus focus;
+  Point pressed{}, start{};
+  int startTop = 0;
+  bool down = false, moved = false;
+  std::vector<uint32_t> rgba = std::vector<uint32_t>(kW * kMapH);
+
+  explicit App(string_view places) : chizu(places), scene(chizu.layout(0, 0)) {}
+
+  void show(View next, int chosen) {
+    next = chizu.clamped(next);
+    if (!next.level) chosen = -1;
+    if (next.area != view.area || next.level != view.level || chosen != focus.chosen) scene = chizu.layout(next.area, next.level, chosen);
+    view = next, focus.chosen = chosen;
+  }
+  void show(View next) { show(next, focus.chosen); }
+
+  void scroll(int top) { focus.top = std::clamp(top, 0, std::max(0, int(chizu.places.size()) - kRows)); }
+
+  // what is under the pointer, see Focus
+  int at(Point p) const {
+    if (p.x >= kMapW) return panelAt(p, int(chizu.places.size()), focus.top);
+    int best = -1, reach = 6;
+    for (const Mark& pin : scene.pins)
+      if (const int d = std::max(std::abs(pin.at.x - view.from.x - p.x), std::abs(pin.at.y - view.from.y - p.y)); d < reach) reach = d, best = pin.place + 3;
+    return best;
+  }
+
+  // one step in or out, the spot under the pointer stays where it is
+  void zoom(int step, Point p) {
+    const int level = std::clamp(view.level + step, 0, kLevels - 1);
+    if (level == view.level) return;
+    if (!level) return show({});
+    View next{level, view.area};
+    Point from = view.from;
+    if (!view.level) {
+      for (int i = 0; i < int(std::size(kAreas)); ++i) {
+        const auto& [lat, lon, w, h, at] = kAreas[i];
+        const Box b = chizu.bounds(i, 0);
+        if (Box{at.x, at.y, at.x + w, at.y + h}.contains(p)) next.area = i, from = {b.x0 - at.x, b.y0 - at.y};
+      }
+    }
+    const double size = std::exp2(kLayers[level].zoom - kLayers[view.level].zoom);
+    next.from = {int((from.x + p.x + 0.5) * size) - p.x, int((from.y + p.y + 0.5) * size) - p.y};
+    show(next);
+  }
+
+  void click(Point p) {
+    const int on = at(p), town = on - 3;
+    if (p.x < kMapW) {
+      if (on >= 0) {
+        // bring it into the list too
+        if (town < focus.top || town >= focus.top + kRows) scroll(town - kRows / 2);
+        zoom(1, p), show(view, town);
+      } else if (view.level < kLevels - 1) zoom(1, p);
+      else show(view, -1);
+    } else if (on >= 3) show(chizu.viewOf(chizu.places[town], std::max(view.level, kTownLevel)), town);
+    else if (on == 0) show({});
+    // from the whole map the button goes to the newest place
+    else if (on == 1 && !view.level && !chizu.places.empty()) show(chizu.viewOf(chizu.newest, 1));
+    else if (on > 0) zoom(on == 1 ? 1 : -1, {kMapW / 2, kMapH / 2});
+  }
+
+  Cursor cursor(Point p) const {
+    if (down && moved && view.level && pressed.x < kMapW) return Grabbing;
+    if (focus.on >= 0) return usable(focus.on, view.level) ? Hand : Arrow;
+    return p.x >= kMapW ? Arrow : view.level < kLevels - 1 ? ZoomIn : Grab;
+  }
+
+  bool onList(Point p) const { return p.x >= kMapW && p.y >= kListY - 2; }
+
+  void press(Point p) {
+    pressed = p, start = view.from, startTop = focus.top, down = true, moved = false;
+    focus.on = at(p), focus.held = true;
+  }
+
+  void move(Point p) {
+    if (!down) { focus.on = at(p); return; }
+    if (std::hypot(p.x - pressed.x, p.y - pressed.y) > 3) moved = true;
+    if (onList(pressed)) {
+      if (!moved) return;
+      // the bar moves with the pointer, the names against it
+      const int rows = pressed.x >= kScrollX - 3 ? (p.y - pressed.y) * int(chizu.places.size()) / (kRows * kListStep) : (pressed.y - p.y) / kListStep;
+      scroll(startTop + rows), focus.on = -1;
+    } else if (pressed.x >= kMapW) focus.held = at(p) == focus.on;
+    else if (moved) {
+      focus.on = -1;
+      if (view.level) show({view.level, view.area, {start.x + pressed.x - p.x, start.y + pressed.y - p.y}});
+    }
+  }
+
+  void release(Point p) {
+    const bool button = pressed.x >= kMapW && !onList(pressed);
+    if (down && (button ? at(p) >= 0 && at(p) == focus.on : !moved)) click(p);
+    cancel();
+    focus.on = at(p);
+  }
+
+  void cancel() { down = moved = false, focus.on = -1, focus.held = false; }
+
+  const uint32_t* draw() {
+    chizu.draw(canvas, view, scene, focus);
+    // the browser wants red in the lowest byte
+    std::ranges::transform(canvas.px, rgba.begin(), [](uint8_t i) {
+      const uint32_t c = kPalette[i];
+      return 0xff000000 | (c & 0xff) << 16 | (c & 0xff00) | c >> 16;
+    });
+    return rgba.data();
+  }
+};
+
+std::unique_ptr<App> app;
+
+extern "C" {
+EMSCRIPTEN_KEEPALIVE void start(const char* places) { app = std::make_unique<App>(places); }
+EMSCRIPTEN_KEEPALIVE void press(int x, int y) { app->press({x, y}); }
+EMSCRIPTEN_KEEPALIVE void release(int x, int y) { app->release({x, y}); }
+EMSCRIPTEN_KEEPALIVE void cancel() { app->cancel(); }
+EMSCRIPTEN_KEEPALIVE int move(int x, int y) { return app->move({x, y}), app->cursor({x, y}); }
+EMSCRIPTEN_KEEPALIVE void zoom(int step, int x, int y) { app->zoom(step, {x, y}); }
+EMSCRIPTEN_KEEPALIVE void scroll(int rows) { app->scroll(app->focus.top + rows); }
+EMSCRIPTEN_KEEPALIVE void pan(int x, int y) { if (app->view.level) app->show({app->view.level, app->view.area, {app->view.from.x + x, app->view.from.y + y}}); }
+EMSCRIPTEN_KEEPALIVE const uint32_t* draw() { return app->draw(); }
+}

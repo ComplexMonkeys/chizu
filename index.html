@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Pixel map of Japan that lights up the prefectures I have visited">
+<meta name="theme-color" content="#07110d">
+<title>chizu</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { height: 100%; margin: 0; background: #07110d; color: #bdeccd; font: 16px monospace; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  canvas { image-rendering: pixelated; touch-action: none; user-select: none; -webkit-user-select: none; outline: none; }
+</style>
+<canvas width="370" height="322" role="img" aria-label="Pixel map of Japan with the visited prefectures in green"></canvas>
+<script type="module">
+  import load from './chizu.js';
+
+  const canvas = document.querySelector('canvas');
+  const context = canvas.getContext('2d');
+  const cursors = ['default', 'pointer', 'zoom-in', 'grab', 'grabbing'];
+  const { width, height } = canvas;
+
+  // whole screen pixels keep the map sharp
+  const resize = () => {
+    const ratio = devicePixelRatio;
+    const fit = Math.min((innerWidth * ratio) / width, (innerHeight * ratio) / height);
+    canvas.style.width = `${((fit < 1 ? fit : Math.floor(fit)) * width) / ratio}px`;
+  };
+  resize();
+  addEventListener('resize', resize);
+
+  const fail = (error) => {
+    console.error(error);
+    canvas.replaceWith('The map could not be loaded.');
+  };
+
+  try {
+    const [map, places] = await Promise.all([
+      load(),
+      fetch('places.txt', { cache: 'no-cache' }).then((r) => (r.ok ? r.text() : Promise.reject(new Error('no places.txt')))),
+    ]);
+    map.ccall('start', null, ['string'], [places]);
+
+    let waiting = false;
+    const redraw = () => {
+      if (waiting) return;
+      waiting = true;
+      requestAnimationFrame(() => {
+        waiting = false;
+        const pixels = new Uint8ClampedArray(map.HEAPU8.buffer, map._draw(), width * height * 4);
+        context.putImageData(new ImageData(pixels, width, height), 0, 0);
+      });
+    };
+    redraw();
+
+    const spot = (e) => {
+      const box = canvas.getBoundingClientRect();
+      return [Math.floor(((e.clientX - box.left) * width) / box.width), Math.floor(((e.clientY - box.top) * height) / box.height)];
+    };
+
+    // two fingers zoom one step for every half more or less distance
+    const fingers = new Map();
+    let spread = 0;
+    const pinch = () => {
+      const [a, b] = [...fingers.values()];
+      const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const step = !spread ? 0 : distance > spread * 1.5 ? 1 : distance < spread / 1.5 ? -1 : 0;
+      if (step) map._zoom(step, ...spot({ clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 }));
+      if (step || !spread) spread = distance;
+    };
+
+    const on = (name, action) =>
+      canvas.addEventListener(name, (e) => {
+        action(e);
+        redraw();
+      });
+
+    on('pointerdown', (e) => {
+      if (e.button) return;
+      canvas.setPointerCapture(e.pointerId);
+      fingers.set(e.pointerId, e);
+      if (fingers.size === 1) map._press(...spot(e));
+      else map._cancel();
+    });
+    on('pointermove', (e) => {
+      if (fingers.has(e.pointerId)) fingers.set(e.pointerId, e);
+      if (fingers.size === 2) pinch();
+      else if (fingers.size < 2) canvas.style.cursor = cursors[map._move(...spot(e))];
+    });
+    const lift = (e) => {
+      if (!fingers.delete(e.pointerId)) return;
+      if (e.type === 'pointerup' && !fingers.size) map._release(...spot(e));
+      else map._cancel();
+      spread = 0;
+      if (e.pointerType === 'mouse') canvas.style.cursor = cursors[map._move(...spot(e))];
+      else map._cancel();
+    };
+    on('pointerup', lift);
+    on('pointercancel', lift);
+    on('pointerleave', () => !fingers.size && map._cancel());
+
+    // trackpads send many small steps, a wheel few large ones
+    let scrolled = 0;
+    let last = 0;
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        if (e.timeStamp - last > 300) scrolled = 0;
+        last = e.timeStamp;
+        scrolled += e.deltaY * (e.deltaMode ? 40 : 1) * (e.ctrlKey ? 10 : 1);
+        const [x, y] = spot(e);
+        if (x >= 286) {
+          const rows = Math.trunc(scrolled / 30);
+          map._scroll(rows);
+          scrolled -= rows * 30;
+        } else if (Math.abs(scrolled) >= 80) {
+          map._zoom(scrolled < 0 ? 1 : -1, x, y);
+          scrolled = 0;
+        }
+        map._move(x, y);
+        redraw();
+      },
+      { passive: false },
+    );
+
+    const middle = [143, 161];
+    const keys = {
+      '+': () => map._zoom(1, ...middle),
+      '=': () => map._zoom(1, ...middle),
+      '-': () => map._zoom(-1, ...middle),
+      0: () => map._zoom(-9, ...middle),
+      Escape: () => map._zoom(-9, ...middle),
+      ArrowLeft: () => map._pan(-24, 0),
+      ArrowRight: () => map._pan(24, 0),
+      ArrowUp: () => map._pan(0, -24),
+      ArrowDown: () => map._pan(0, 24),
+    };
+    addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || !Object.hasOwn(keys, e.key)) return;
+      e.preventDefault();
+      keys[e.key]();
+      redraw();
+    });
+  } catch (error) {
+    fail(error);
+  }
+</script>
+</html>

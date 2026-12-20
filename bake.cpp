@@ -19,8 +19,11 @@
 
 using std::string, std::string_view;
 
-// elevation tiles, at the zoom level of the near layer
-constexpr int kTile = 256, kTileX = 107, kTileY = 45, kTilesX = 10, kTilesY = 11;
+// towns are placed with this one
+constexpr Layer kNear = kLayers[2];
+
+// elevation tiles, at the closest zoom level
+constexpr int kTile = 256, kTileX = 428, kTileY = 180, kTilesX = 40, kTilesY = 44;
 constexpr int kHeightW = kTilesX * kTile, kHeightH = kTilesY * kTile;
 
 struct Shape { int prefecture; std::vector<std::vector<Spot>> rings; };
@@ -62,8 +65,8 @@ void loadShapes(const string& path, int prefecture, Filter wanted, std::vector<S
 }
 
 // height in metres is packed into the colour channels
-std::vector<double> loadHeights() {
-  std::vector<double> heights(kHeightW * kHeightH);
+std::vector<float> loadHeights() {
+  std::vector<float> heights(kHeightW * kHeightH);
   std::vector<uint8_t> rgb(kTile * kTile * 3);
   for (int ty = 0; ty < kTilesY; ++ty)
     for (int tx = 0; tx < kTilesX; ++tx) {
@@ -74,7 +77,7 @@ std::vector<double> loadHeights() {
       image.format = PNG_FORMAT_RGB;
       if (!png_image_finish_read(&image, nullptr, rgb.data(), 0, nullptr)) throw std::runtime_error("bad tile " + path);
       for (int i = 0; i < kTile * kTile; ++i)
-        heights[(ty * kTile + i / kTile) * kHeightW + tx * kTile + i % kTile] = rgb[i * 3] * 256 + rgb[i * 3 + 1] + rgb[i * 3 + 2] / 256.0 - 32768;
+        heights[(ty * kTile + i / kTile) * kHeightW + tx * kTile + i % kTile] = rgb[i * 3] * 256 + rgb[i * 3 + 1] + rgb[i * 3 + 2] / 256.0f - 32768;
     }
   return heights;
 }
@@ -99,15 +102,15 @@ void fill(std::vector<int>& grid, const Layer& layer, const Shape& shape) {
 }
 
 // one byte per pixel: 0 = water, else (prefecture - 1) * 5 + shade + 1
-string bake(const Layer& layer, double steep, const std::vector<Shape>& shapes, const std::vector<double>& heights) {
+string bake(const Layer& layer, double steep, const std::vector<Shape>& shapes, const std::vector<float>& heights) {
   const auto [zoom, w, h] = layer;
   std::vector<int> grid(w * h);
   for (const Shape& s : shapes) fill(grid, layer, s);
 
   // average height under each pixel
-  const double size = std::exp2(kNear.zoom - zoom);
-  const Spot corner{(122.8 + 180) / 360 * 256 * 128 - kTileX * kTile, (0.5 - std::asinh(std::tan(45.8 * std::numbers::pi / 180)) / (2 * std::numbers::pi)) * 256 * 128 - kTileY * kTile};
-  std::vector<double> z(w * h);
+  const double world = 256 * std::exp2(std::end(kLayers)[-1].zoom), size = std::exp2(std::end(kLayers)[-1].zoom - zoom);
+  const Spot corner{(122.8 + 180) / 360 * world - kTileX * kTile, (0.5 - std::asinh(std::tan(45.8 * std::numbers::pi / 180)) / (2 * std::numbers::pi)) * world - kTileY * kTile};
+  std::vector<float> z(w * h);
   for (int y = 0; y < h; ++y)
     for (int x = 0; x < w; ++x) {
       const int x0 = int(std::rint(corner.x + x * size)), x1 = int(std::rint(corner.x + (x + 1) * size));
@@ -131,17 +134,17 @@ string bake(const Layer& layer, double steep, const std::vector<Shape>& shapes, 
     }
 
   // light from the north-west, higher ground is brighter
-  std::vector<double> smooth(w * h);
+  std::vector<float> smooth(w * h);
   for (int y = 0; y < h; ++y)
     for (int x = 0; x < w; ++x)
-      for (int i = 0; i < 9; ++i) smooth[index(x, y)] += std::max(0.0, z[index(x + i % 3 - 1, y + i / 3 - 1)]) / 9;
+      for (int i = 0; i < 9; ++i) smooth[index(x, y)] += std::max(0.0f, z[index(x + i % 3 - 1, y + i / 3 - 1)]) / 9;
   string out(w * h, 0);
   for (int y = 0; y < h; ++y)
     for (int x = 0; x < w; ++x) {
       const int prefecture = grid[index(x, y)];
       if (prefecture <= 0) continue;
       const double slope = (smooth[index(x + 1, y)] - smooth[index(x - 1, y)] + smooth[index(x, y + 1)] - smooth[index(x, y - 1)]) / 2;
-      const double light = 0.22 + std::clamp(0.5 + slope / steep, 0.0, 1.0) * 0.5 + std::min(smooth[index(x, y)] / 2600, 1.0) * 0.28;
+      const double light = 0.22 + std::clamp(0.5 + slope / steep, 0.0, 1.0) * 0.5 + std::min(smooth[index(x, y)] / 2600, 1.0f) * 0.28;
       out[index(x, y)] = char((prefecture - 1) * 5 + std::clamp(int(light * 5), 0, 4) + 1);
     }
   return out;
@@ -268,19 +271,40 @@ int main() try {
   // lakes are drawn over the land
   loadShapes("raw/lakes.geojson", -1, [](string_view f) { return !f.contains("\"Reservoir\""); }, shapes);
 
-  const std::vector<double> heights = loadHeights();
-  string data = bake(kFar, 900, shapes, heights);
-  const string near = bake(kNear, 790, shapes, heights);
-  data += near + loadTowns(near);
+  const std::vector<float> heights = loadHeights();
+  // lower numbers give stronger shadows
+  constexpr double steep[] = {900, 840, 790, 480, 300};
+  std::vector<string> layers;
+  for (size_t i = 0; i < std::size(kLayers); ++i) layers.push_back(bake(kLayers[i], steep[i], shapes, heights));
+  const string towns = loadTowns(layers[2]);
 
-  uLongf size = compressBound(data.size());
-  string packed(size, 0);
-  compress2(reinterpret_cast<Bytef*>(packed.data()), &size, reinterpret_cast<const Bytef*>(data.data()), data.size(), 9);
-  const uint32_t full = uint32_t(data.size());
+  string body;
+  std::vector<uint32_t> index{uint32_t(towns.size())};
+  const auto add = [&](const string& part) {
+    index.push_back(uint32_t(body.size()));
+    uLongf size = compressBound(part.size());
+    string packed(size, 0);
+    compress2(reinterpret_cast<Bytef*>(packed.data()), &size, reinterpret_cast<const Bytef*>(part.data()), part.size(), 9);
+    body.append(packed, 0, size);
+  };
+  for (size_t i = 0; i < std::size(kLayers); ++i) {
+    const auto [zoom, w, h] = kLayers[i];
+    for (int top = 0; top < h; top += kSquare)
+      for (int left = 0; left < w; left += kSquare) {
+        string square(kSquare * kSquare, 0);
+        for (int y = top; y < std::min(h, top + kSquare); ++y) std::copy_n(&layers[i][y * w + left], std::min(kSquare, w - left), &square[(y - top) * kSquare]);
+        // squares with only sea take no space
+        if (square.find_first_not_of('\0') == string::npos) index.push_back(uint32_t(body.size()));
+        else add(square);
+      }
+  }
+  add(towns);
+  index.push_back(uint32_t(body.size()));
+
   std::ofstream out("map.bin", std::ios::binary);
-  out.write(reinterpret_cast<const char*>(&full), 4).write(packed.data(), std::streamsize(size));
+  out.write(reinterpret_cast<const char*>(index.data()), std::streamsize(index.size() * 4)).write(body.data(), std::streamsize(body.size()));
   if (!out.flush()) throw std::runtime_error("cannot write map.bin");
-  std::cout << size / 1024 << " KB\n";
+  std::cout << (index.size() * 4 + body.size()) / 1024 << " KB\n";
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';
   return 1;

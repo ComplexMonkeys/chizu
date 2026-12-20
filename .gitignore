@@ -1,5 +1,6 @@
 /bake
 /chizu
 /raw/
+/dist/
 *.png
 /places.txt

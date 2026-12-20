@@ -8,7 +8,13 @@ struct Layer {
   double zoom;
   int w, h;
 };
-constexpr Layer kFar{4.5, 374, 440}, kNear{7, 2122, 2470};
+// zoom steps from the whole map to single towns
+constexpr Layer kLayers[] = {{4.5, 374, 440}, {6, 1061, 1235}, {7, 2122, 2470}, {8, 4244, 4940}, {9, 8488, 9880}};
+
+// map.bin holds every layer in squares, so only the ones on screen need unpacking
+// it starts with the size of the town list and where each part starts, the list comes last
+constexpr int kSquare = 256;
+constexpr int squares(int pixels) { return (pixels + kSquare - 1) / kSquare; }
 
 struct Spot { double x, y; };
 

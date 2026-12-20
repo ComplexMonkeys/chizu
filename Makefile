@@ -2,8 +2,20 @@ CXXFLAGS = -std=c++26 -Os -s -Wall -Wextra
 GITHUB = https://raw.githubusercontent.com
 CURL = curl -fsSL --create-dirs --parallel
 
-chizu: chizu.cpp map.hpp map.bin
+chizu: chizu.cpp chizu.hpp map.hpp map.bin
 	$(CXX) $(CXXFLAGS) -o $@ $< -lz
+
+# browser version, comments in the places file stay private
+PLACES = places.txt
+web: chizu dist/chizu.js
+	./chizu $(PLACES) dist/map.png
+	sed 's/[[:space:]]*#.*//; /^[[:space:]]*$$/d' $(PLACES) > dist/places.txt
+	cp index.html dist/
+
+dist/chizu.js: web.cpp chizu.hpp map.hpp map.bin
+	mkdir -p dist
+	em++ -std=c++26 -Os -Wall -Wextra -Wno-c23-extensions -fwasm-exceptions -sUSE_ZLIB=1 -sEXPORT_ES6 -sENVIRONMENT=web \
+		-sFILESYSTEM=0 -sINITIAL_MEMORY=16MB -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8 -o $@ web.cpp
 
 # only needed when the map itself changes
 map: bake
@@ -14,9 +26,9 @@ bake: bake.cpp map.hpp
 
 raw:
 	$(CURL) -o 'raw/#1.json' '$(GITHUB)/smartnews-smri/japan-topography/main/data/municipality/geojson/s0010/N03-21_[01-47]_210101.json'
-	$(CURL) -o 'raw/#1-#2.png' 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/7/[107-116]/[45-55].png'
+	$(CURL) -o 'raw/#1-#2.png' 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/9/[428-467]/[180-223].png'
 	$(CURL) -o raw/lakes.geojson $(GITHUB)/nvkelso/natural-earth-vector/master/geojson/ne_10m_lakes.geojson
 	$(CURL) -o raw/JP.zip https://download.geonames.org/export/dump/JP.zip
 	unzip -o raw/JP.zip JP.txt -d raw
 
-.PHONY: map
+.PHONY: web map

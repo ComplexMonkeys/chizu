@@ -12,9 +12,24 @@ make
 ./chizu places.txt map.png sapporo  # zoomed in on a town
 ```
 
+## Browser version
+
+Needs [Emscripten](https://emscripten.org/) too. This makes a static page in `dist/`:
+
+```sh
+make web PLACES=places.txt
+python3 -m http.server -d dist  # http://localhost:8000
+```
+
+- click, scroll or pinch to zoom, drag to move around
+- click a town in the list to jump to it, point at a pin to see its name
+- keys: `+`, `-`, arrows, and `0` or `esc` for all of Japan
+
+The page includes your list of towns, but not the comments.
+
 ## Your places
 
-Create a text file with the towns you have visited, one name per line, oldest first:
+Create a text file with the towns you have visited, one name per line, newest last:
 
 ```
 # lines can have comments
