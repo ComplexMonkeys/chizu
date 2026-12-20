@@ -51,7 +51,7 @@ When several towns share a name, the largest one is used and the program lists t
 - municipality borders: [smartnews-smri/japan-topography](https://github.com/smartnews-smri/japan-topography), based on MLIT National Land Numerical Information (N03, 2021)
 - elevation: [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS
 - towns: [GeoNames](https://www.geonames.org/), CC BY 4.0
-- lakes: [Natural Earth](https://www.naturalearthdata.com/)
+- lakes: [MLIT National Land Numerical Information](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-W09-v2_2.html) (W09, 2005)
 
 ## License
 

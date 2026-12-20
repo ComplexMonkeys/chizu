@@ -27,7 +27,8 @@ bake: bake.cpp map.hpp
 raw:
 	$(CURL) -o 'raw/#1.json' '$(GITHUB)/smartnews-smri/japan-topography/main/data/municipality/geojson/s0010/N03-21_[01-47]_210101.json'
 	$(CURL) -o 'raw/#1-#2.png' 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/9/[428-467]/[180-223].png'
-	$(CURL) -o raw/lakes.geojson $(GITHUB)/nvkelso/natural-earth-vector/master/geojson/ne_10m_lakes.geojson
+	$(CURL) -o raw/lakes.zip https://nlftp.mlit.go.jp/ksj/gml/data/W09/W09-05/W09-05_GML.zip
+	unzip -o raw/lakes.zip W09-05-g_Lake.shp -d raw
 	$(CURL) -o raw/JP.zip https://download.geonames.org/export/dump/JP.zip
 	unzip -o raw/JP.zip JP.txt -d raw
 

@@ -3,6 +3,8 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <bit>
+#include <cstring>
 #include <format>
 #include <fstream>
 #include <iostream>
@@ -26,7 +28,7 @@ constexpr Layer kNear = kLayers[2];
 constexpr int kTile = 256, kTileX = 428, kTileY = 180, kTilesX = 40, kTilesY = 44;
 constexpr int kHeightW = kTilesX * kTile, kHeightH = kTilesY * kTile;
 
-// areas are prefecture * 256 + town, lakes are negative
+// areas are prefecture * 256 + town, lakes count down from -1
 struct Shape { int area; std::vector<std::vector<Spot>> rings; };
 struct Town { int people, prefecture, area; bool capital; double lat, lon; string kind, name; };
 
@@ -63,6 +65,31 @@ void loadShapes(const string& path, AreaOf areaOf, std::vector<Shape>& shapes) {
       }
     }
     shapes.push_back(std::move(shape));
+  }
+}
+
+// lakes from a shapefile
+void loadLakes(const string& path, std::vector<Shape>& shapes) {
+  const string file = read(path);
+  const auto number = [&]<class T>(size_t at, T value) {
+    if (at + sizeof value > file.size()) throw std::runtime_error("broken " + path);
+    std::memcpy(&value, &file[at], sizeof value);
+    return value;
+  };
+  int next = -1;
+  // a 100 byte header, then records: number and length in big endian, type, box, ring and point counts, ring starts, points
+  for (size_t at = 100, end; at < file.size(); at = end) {
+    const size_t body = at + 8, rings = number(body + 36, 0), points = number(body + 40, 0), starts = body + 44;
+    end = body + std::byteswap(number(at + 4, 0u)) * 2;
+    Shape& shape = shapes.emplace_back(next--, std::vector<std::vector<Spot>>{});
+    for (size_t r = 0; r < rings; ++r) {
+      const size_t from = number(starts + r * 4, 0), to = r + 1 < rings ? number(starts + r * 4 + 4, 0) : points;
+      auto& ring = shape.rings.emplace_back();
+      for (size_t i = from; i < to; ++i) {
+        const size_t point = starts + rings * 4 + i * 16;
+        ring.push_back(project(number(point + 8, 0.0), number(point, 0.0)));
+      }
+    }
   }
 }
 
@@ -103,13 +130,26 @@ void fill(std::vector<int>& grid, const Layer& layer, const Shape& shape) {
   }
 }
 
+// draws the lakes that have open water inside their shore, at far zooms the others would only be specks
+void fillLakes(std::vector<int>& grid, const Layer& layer, const std::vector<Shape>& shapes) {
+  constexpr int enough = 3;
+  std::vector<int> water(grid.size());
+  for (const Shape& s : shapes) if (s.area < 0) fill(water, layer, s);
+  std::map<int, int> open;
+  for (int y = 1; y < layer.h - 1; ++y)
+    for (int x = 1; x < layer.w - 1; ++x)
+      if (const int* p = &water[y * layer.w + x]; *p && p[-1] && p[1] && p[-layer.w] && p[layer.w]) ++open[*p];
+  for (size_t i = 0; i < grid.size(); ++i) if (water[i] && open[water[i]] >= enough) grid[i] = water[i];
+}
+
 // one byte per pixel, land: 0 = water, else (prefecture - 1) * 5 + shade + 1, towns: number inside the prefecture
 struct Baked { string land, towns; };
 
 Baked bake(const Layer& layer, double steep, const std::vector<Shape>& shapes, const std::vector<float>& heights) {
   const auto [zoom, w, h] = layer;
   std::vector<int> grid(w * h);
-  for (const Shape& s : shapes) fill(grid, layer, s);
+  for (const Shape& s : shapes) if (s.area > 0) fill(grid, layer, s);
+  fillLakes(grid, layer, shapes);
 
   // average height under each pixel
   const double world = 256 * std::exp2(std::end(kLayers)[-1].zoom), size = std::exp2(std::end(kLayers)[-1].zoom - zoom);
@@ -339,8 +379,7 @@ int main() try {
     };
     loadShapes(std::format("raw/{:02}.json", i), areaOf, shapes);
   }
-  // lakes are drawn over the land
-  loadShapes("raw/lakes.geojson", [](string_view f) { return f.contains("\"Reservoir\"") ? 0 : -1; }, shapes);
+  loadLakes("raw/W09-05-g_Lake.shp", shapes);
 
   const std::vector<float> heights = loadHeights();
   // lower numbers give stronger shadows
