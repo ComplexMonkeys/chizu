@@ -38,11 +38,17 @@
   footer { margin-top: 64px; border-top: 1px solid var(--line); font-size: 13px; }
   footer div { gap: 8px 24px; padding-block: 20px; }
 
+  .touch { display: none; }
+  @media (pointer: coarse) {
+    .touch { display: inline; }
+    .mouse { display: none; }
+  }
   @media (max-width: 640px) {
-    main { display: flex; flex-direction: column; padding-top: 40px; }
-    h1 { margin-bottom: 28px; }
+    main { display: flex; flex-direction: column; padding-top: 24px; }
+    h1 { margin: 4px 0 20px; font-size: 18px; line-height: 26px; }
+    footer { margin-top: 24px; }
     canvas { align-self: center; border-radius: 0; }
-    main > a { align-self: start; }
+    main > a { align-self: start; margin-top: auto; padding-top: 32px; }
   }
   @media (prefers-reduced-motion: no-preference) {
     .home::after { animation: blink 1s step-end infinite; }
@@ -72,7 +78,7 @@
 </main>
 <footer>
   <div>
-    <p>exit 0 · click or scroll to zoom, drag to move</p>
+    <p>exit 0 · <span class="mouse">click or scroll</span><span class="touch">tap or pinch</span> to zoom, drag to move</p>
     <p>map data: MLIT, GeoNames, Terrain Tiles</p>
   </div>
 </footer>
@@ -83,19 +89,31 @@
   const canvas = document.querySelector('canvas');
   const context = canvas.getContext('2d');
   const cursors = ['default', 'pointer', 'zoom-in', 'grab', 'grabbing'];
-  const { width, height } = canvas;
+  const small = document.createElement('canvas');
+  const [mapWidth, mapHeight, listTop] = [286, 322, 458];
   const embedded = parent !== window;
 
-  // whole screen pixels keep the map sharp
+  const touch = matchMedia('(pointer: coarse)').matches;
+  const isTall = () => !embedded && innerWidth <= 640;
+  let [width, height] = isTall() ? [286, 640] : [canvas.width, canvas.height];
+
+  // whole screen pixels keep the map sharp, small touch screens need every pixel instead
   const resize = () => {
     const ratio = devicePixelRatio;
     const page = document.documentElement.clientWidth;
     const room = embedded || page <= 640 ? page : Math.min(page, 1024) - 48;
-    const fit = Math.min((room * ratio) / width, (innerHeight * ratio) / height);
-    canvas.style.width = `${((fit < 1 ? fit : Math.floor(fit)) * width) / ratio}px`;
+    const fit = Math.min((room * ratio) / width, isTall() ? Infinity : (innerHeight * ratio) / height);
+    const scale = fit < 1 || touch ? fit : Math.floor(fit);
+    // drawn larger and shrunk by the browser, so all pixels look the same size
+    const step = Number.isInteger(scale) ? 1 : Math.ceil(scale);
+    // setting the size clears the canvas, and phones resize the page all the time
+    if (canvas.width !== width * step) canvas.width = width * step;
+    if (canvas.height !== height * step) canvas.height = height * step;
+    canvas.style.width = `${(scale * width) / ratio}px`;
+    canvas.style.imageRendering = step > 1 ? 'auto' : 'pixelated';
+    canvas.style.touchAction = isTall() ? 'pan-y' : 'none';
   };
   resize();
-  addEventListener('resize', resize);
 
   const fail = (error) => {
     console.error(error);
@@ -115,11 +133,26 @@
       waiting = true;
       requestAnimationFrame(() => {
         waiting = false;
-        const pixels = new Uint8ClampedArray(map.HEAPU8.buffer, map._draw(), width * height * 4);
-        context.putImageData(new ImageData(pixels, width, height), 0, 0);
+        const start = map._draw();
+        if (width !== map._width() || height !== map._height()) {
+          [width, height] = [map._width(), map._height()];
+          resize();
+        }
+        const pixels = new Uint8ClampedArray(map.HEAPU8.buffer, start, width * height * 4);
+        small.width = width;
+        small.height = height;
+        small.getContext('2d').putImageData(new ImageData(pixels, width, height), 0, 0);
+        context.imageSmoothingEnabled = false;
+        context.drawImage(small, 0, 0, canvas.width, canvas.height);
       });
     };
-    redraw();
+    const arrange = () => {
+      map._arrange(isTall());
+      resize();
+      redraw();
+    };
+    arrange();
+    addEventListener('resize', arrange);
 
     const spot = (e) => {
       const box = canvas.getBoundingClientRect();
@@ -157,15 +190,28 @@
     });
     const lift = (e) => {
       if (!fingers.delete(e.pointerId)) return;
-      if (e.type === 'pointerup' && !fingers.size) map._release(...spot(e));
+      const tapped = e.type === 'pointerup' && !fingers.size;
+      if (tapped) map._release(...spot(e));
       else map._cancel();
       spread = 0;
       if (e.pointerType === 'mouse') canvas.style.cursor = cursors[map._move(...spot(e))];
-      else map._cancel();
+      else map._lift();
+      // a place from the list shows up on the map, which may be out of view
+      if (tapped && isTall() && spot(e)[1] >= listTop) canvas.scrollIntoView({ behavior: 'smooth' });
     };
     on('pointerup', lift);
     on('pointercancel', lift);
-    on('pointerleave', () => !fingers.size && map._cancel());
+    on('pointerleave', (e) => e.pointerType === 'mouse' && !fingers.size && map._cancel());
+
+    // on phones the page scrolls, except when a finger moves the map or two fingers zoom it
+    canvas.addEventListener(
+      'touchstart',
+      (e) => {
+        const onMap = spot(e.touches[0])[1] < mapHeight;
+        if (isTall() && onMap && (e.touches.length > 1 || map._pan(0, 0))) e.preventDefault();
+      },
+      { passive: false },
+    );
 
     // trackpads send many small steps, a wheel few large ones
     let scrolled = 0;
@@ -173,12 +219,13 @@
     canvas.addEventListener(
       'wheel',
       (e) => {
+        if (isTall() && spot(e)[1] >= mapHeight) return;
         e.preventDefault();
         if (e.timeStamp - last > 300) scrolled = 0;
         last = e.timeStamp;
         scrolled += e.deltaY * (e.deltaMode ? 40 : 1) * (e.ctrlKey ? 10 : 1);
         const [x, y] = spot(e);
-        if (x >= 286) {
+        if (x >= mapWidth) {
           const rows = Math.trunc(scrolled / 30);
           map._scroll(rows);
           scrolled -= rows * 30;

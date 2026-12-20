@@ -208,16 +208,18 @@ std::vector<Town> readPlaces(string_view text, const Atlas& atlas) {
 }
 
 struct Canvas {
-  Bytes px = Bytes(kW * kMapH);
+  int w = kW, h = kMapH;
+  Bytes px = Bytes(w * h);
 
-  void rect(int x, int y, int w, int h, Color c) {
-    for (int j = std::max(y, 0); j < std::min(y + h, kMapH); ++j)
-      for (int i = std::max(x, 0); i < std::min(x + w, kW); ++i) px[j * kW + i] = c;
+  void rect(int x, int y, int wide, int high, Color c) {
+    for (int j = std::max(y, 0); j < std::min(y + high, h); ++j)
+      for (int i = std::max(x, 0); i < std::min(x + wide, w); ++i) px[j * w + i] = c;
   }
+  void fill(const Box& b, Color c) { rect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, c); }
 
-  void frame(int x, int y, int w, int h, Color light, Color dark) {
-    rect(x, y, w, 1, light), rect(x, y, 1, h, light);
-    rect(x, y + h - 1, w, 1, dark), rect(x + w - 1, y, 1, h, dark);
+  void frame(const Box& b, Color light, Color dark) {
+    fill({b.x0, b.y0, b.x1, b.y0 + 1}, light), fill({b.x0, b.y0, b.x0 + 1, b.y1}, light);
+    fill({b.x0, b.y1 - 1, b.x1, b.y1}, dark), fill({b.x1 - 1, b.y0, b.x1, b.y1}, dark);
   }
 
   static int width(string_view s);
@@ -238,7 +240,7 @@ struct Canvas {
   }
 };
 
-int Canvas::width(string_view s) { return Canvas{{}}.text(0, 0, s, Ink, 0); }
+int Canvas::width(string_view s) { return Canvas{0, 0}.text(0, 0, s, Ink, 0); }
 
 struct Dot { Point at; int size; const Town* town; };
 struct Label { Point at; string_view name; Color color; };
@@ -249,11 +251,33 @@ struct Scene { std::vector<Dot> dots; std::vector<Label> labels; std::vector<Mar
 struct View { int level = 0, area = 0; Point from{}; };
 
 // what the user is doing: on is what the pointer is on, 0-2 = buttons, 3 and up = visited towns, dot is for towns not visited, prefecture is for the squares,
-// wards is whether the wards of tokyo are listed
-struct Focus { int on = -1; const Town* dot = nullptr; int prefecture = 0; bool held = false; int chosen = -1, top = 0; bool wards = false; };
+// wards is whether the wards of tokyo are listed, tall is the layout for phones
+struct Focus { int on = -1; const Town* dot = nullptr; int prefecture = 0; bool held = false; int chosen = -1, top = 0; bool wards = false, tall = false; };
 
-constexpr int kPanelX = kMapW + 8, kSquaresY = 119, kSquareStep = 5, kSquaresWide = 12;
-constexpr int kButtonY = 34, kButtonStep = 16, kListY = 158, kListStep = 10, kRows = 15, kScrollX = kW - 5;
+constexpr int kPanelX = kMapW + 8;
+constexpr int kListY = 158, kListStep = 10, kRows = 15, kScrollX = kW - 5;
+// on phones the panel is below the map, twice as large and with the whole list
+constexpr int kTallX = 8, kTallSquares = kMapH + 64, kTallList = kTallSquares + 72, kTallStep = 20;
+
+Box buttonBox(int i, bool tall) {
+  const int x = tall ? 6 + i * 93 : kMapW + 6, y = tall ? kMapH + 8 : 34 + i * 16;
+  return {x, y, x + (tall ? 88 : kPanelW - 12), y + (tall ? 28 : 13)};
+}
+
+Box squareBox(int i, bool tall) {
+  const int wide = tall ? 16 : 12, step = tall ? 17 : 5;
+  const int x = (tall ? kTallX : kPanelX) + i % wide * step, y = (tall ? kTallSquares : 119) + i / wide * step;
+  return {x, y, x + step - 1 - tall, y + step - 1 - tall};
+}
+
+// the tall list has two columns, the first one is filled first
+Box rowBox(int i, int count, bool tall) {
+  if (!tall) return {kPanelX, kListY + i * kListStep - 2, kW - 6, kListY + (i + 1) * kListStep - 2};
+  const int half = (count + 1) / 2, x = kTallX + i / half * (kMapW / 2 - 4), y = kTallList + i % half * kTallStep;
+  return {x, y, x + kMapW / 2 - 10, y + kTallStep};
+}
+
+int tallHeight(int count) { return kTallList + (count + 1) / 2 * kTallStep + 6; }
 
 struct Chizu {
   Atlas atlas;
@@ -347,7 +371,7 @@ struct Chizu {
   }
 
   Scene layout(int area, int level, int chosen = -1) const;
-  int squareAt(Point p) const;
+  int squareAt(Point p, bool tall) const;
   void drawMap(Canvas& c, int level, Point from, Box to, int marked = 0) const;
   void drawHint(Canvas& c, const View& v, const Town& t, int place = -1) const;
   void drawPanel(Canvas& c, const View& v, const Focus& focus) const;
@@ -472,73 +496,88 @@ void drawPins(Canvas& c, const std::vector<Mark>& pins, Point from, int chosen) 
 }
 
 // prefecture of the square under the pointer, 0 = none
-int Chizu::squareAt(Point p) const {
-  const int x = p.x - kPanelX, y = p.y - kSquaresY, i = y / kSquareStep * kSquaresWide + x / kSquareStep;
-  return x >= 0 && y >= 0 && x < kSquaresWide * kSquareStep && i < 47 ? prefectures[i] : 0;
+int Chizu::squareAt(Point p, bool tall) const {
+  // the gap after a square belongs to it
+  for (int i = 0; i < 47; ++i) if (const Box b = squareBox(i, tall); Box{b.x0, b.y0, b.x1 + 1 + tall, b.y1 + 1 + tall}.contains(p)) return prefectures[i];
+  return 0;
 }
 
 // what a click on the panel would hit, see Focus
-int panelAt(Point p, const std::vector<int>& rows, int top) {
-  if (p.x < kMapW + 6 || p.x >= kW - 6) return -1;
-  if (const int i = (p.y - kButtonY + 1) / kButtonStep; p.y >= kButtonY - 1 && i < 3) return i;
-  const int row = (p.y - kListY + 2) / kListStep;
-  return p.y >= kListY - 2 && row < int(rows.size()) - top && row < kRows ? 3 + rows[top + row] : -1;
+int panelAt(Point p, const std::vector<int>& rows, const Focus& focus) {
+  for (int i = 0; i < 3; ++i) if (buttonBox(i, focus.tall).contains(p)) return i;
+  const int count = int(rows.size()), shown = focus.tall ? count : std::min(count - focus.top, kRows);
+  for (int i = 0; i < shown; ++i) if (rowBox(i, count, focus.tall).contains(p)) return 3 + rows[focus.top + i];
+  return -1;
 }
 
 // zoom buttons rest at the first and last level
 bool usable(int button, int level) { return button == 1 ? level < kLevels - 1 : button == 2 ? level > 0 : true; }
 
 void Chizu::drawPanel(Canvas& c, const View& v, const Focus& focus) const {
-  constexpr int x = kPanelX, w = kPanelW - 12;
+  const bool tall = focus.tall;
+  const int scale = tall ? 2 : 1;
   const std::vector<int> rows = this->rows(focus.wards);
   const int count = int(rows.size()), opened = int(open.count());
-  c.rect(kMapW, 0, kPanelW, kMapH, Panel);
-  c.frame(kMapW, 0, kPanelW, kMapH, Bevel, Shadow);
-  c.text(kMapW + (kPanelW - 3 * Canvas::width("CHIZU")) / 2, 10, "CHIZU", Green, 3);
+  const auto centred = [&](const Box& b, string_view s, Color color, int size) {
+    c.text((b.x0 + b.x1 - Canvas::width(s) * size) / 2, (b.y0 + b.y1 - 5 * size) / 2, s, color, size);
+  };
+  const Box panel = tall ? Box{0, kMapH, c.w, c.h} : Box{kMapW, 0, c.w, c.h};
+  c.fill(panel, Panel), c.frame(panel, Bevel, Shadow);
 
   constexpr string_view buttons[] = {"ALL JAPAN", "ZOOM IN", "ZOOM OUT"};
   for (int i = 0; i < 3; ++i) {
-    const int y = kButtonY + i * kButtonStep;
+    const Box b = buttonBox(i, tall);
     const bool on = focus.on == i && usable(i, v.level), pressed = (on && focus.held) || (!i && !v.level);
-    c.rect(kMapW + 6, y, w, 13, pressed ? Pressed : Button);
-    c.frame(kMapW + 6, y, w, 13, Bevel, Shadow);
-    c.text(kMapW + 6 + (w - Canvas::width(buttons[i])) / 2, y + 4, buttons[i], pressed || on ? White : usable(i, v.level) ? Text : Muted);
+    c.fill(b, pressed ? Pressed : Button), c.frame(b, Bevel, Shadow);
+    centred(b, buttons[i], pressed || on ? White : usable(i, v.level) ? Text : Muted, scale);
   }
 
-  c.text(x, 87, "PREFECTURES", Muted);
-  c.text(x, 94, "UNLOCKED", Muted);
-  c.text(x, 103, (opened < 10 ? "0" : "") + std::to_string(opened) + "/47", White, 2);
-  for (int i = 0; i < 47; ++i) {
-    const int left = x + i % kSquaresWide * kSquareStep, y = kSquaresY + i / kSquaresWide * kSquareStep;
-    const bool marked = prefectures[i] == focus.prefecture;
-    c.rect(left, y, 4, 4, marked ? White : i < opened ? Green : Off);
-    if (!marked) continue;
-    // the name is next to the panel, so it never covers the squares
-    const string& name = atlas.prefectures[focus.prefecture - 1];
-    const int wide = Canvas::width(name) + 8, at = kMapW - wide - 3;
-    c.rect(at, y - 3, wide, 11, Ink);
-    c.frame(at, y - 3, wide, 11, i < opened ? Green : Muted, i < opened ? Green : Muted);
-    c.text(at + 4, y, name, White);
+  const string tally = (opened < 10 ? "0" : "") + std::to_string(opened) + "/47";
+  if (tall) {
+    c.text(kTallX, kTallSquares - 18, "PREFECTURES UNLOCKED", Muted, 2);
+    c.text(kMapW - kTallX - 2 * Canvas::width(tally), kTallSquares - 18, tally, White, 2);
+    c.text(kTallX, kTallList - 14, "PLACES VISITED", Muted, 2);
+  } else {
+    centred({kMapW, 10, kW, 25}, "CHIZU", Green, 3);
+    c.text(kPanelX, 87, "PREFECTURES", Muted);
+    c.text(kPanelX, 94, "UNLOCKED", Muted);
+    c.text(kPanelX, 103, tally, White, 2);
+    c.text(kPanelX, 148, "PLACES VISITED", Muted);
   }
-  c.text(x, 148, "PLACES VISITED", Muted);
-  const int end = std::min(count, focus.top + kRows);
+
+  for (int i = 0; i < 47; ++i) {
+    const Box b = squareBox(i, tall);
+    const bool marked = prefectures[i] == focus.prefecture;
+    c.fill(b, marked ? White : i < opened ? Green : Off);
+    if (!marked) continue;
+    // the name is on the map next to the panel, so it never covers the squares
+    const string& name = atlas.prefectures[focus.prefecture - 1];
+    const int right = kMapW - 3, left = right - Canvas::width(name) * scale - 8 * scale;
+    const Box box = tall ? Box{left, kMapH - 25, right, kMapH - 3} : Box{left, b.y0 - 3, right, b.y0 + 8};
+    c.fill(box, Ink), c.frame(box, i < opened ? Green : Muted, i < opened ? Green : Muted);
+    centred(box, name, White, scale);
+  }
+
+  const int end = tall ? count : std::min(count, focus.top + kRows);
   for (int row = focus.top; row < end; ++row) {
-    const int i = rows[row], y = kListY + (row - focus.top) * kListStep, left = x + (places[i].ward() && focus.wards ? 6 : 0);
+    const int i = rows[row];
+    const Box b = rowBox(row - focus.top, count, tall);
+    const int left = b.x0 + (places[i].ward() && focus.wards ? 6 * scale : 0), y = (b.y0 + b.y1 - 5 * scale) / 2;
     const bool lit = focus.on == i + 3 || focus.chosen == i;
-    c.rect(left, y + 1, 3, 3, lit ? White : Pin);
+    c.fill({left, y + scale, left + 3 * scale, y + 4 * scale}, lit ? White : Pin);
     // cut off at the edge, the hint has the full name
-    const int edge = count > kRows ? kScrollX - 1 : kW - 2;
+    const int edge = tall ? b.x1 : count > kRows ? kScrollX - 1 : kW - 2;
     const auto write = [&](int from, string_view s, Color color) {
-      while (!s.empty() && from + Canvas::width(s) >= edge) s.remove_suffix(1);
-      c.text(from, y, s, color);
+      while (!s.empty() && from + Canvas::width(s) * scale >= edge) s.remove_suffix(1);
+      c.text(from, y, s, color, scale);
     };
-    write(left + 6, places[i].name, lit ? White : Text);
-    const int after = left + 6 + Canvas::width(places[i].name) + 4;
+    write(left + 6 * scale, places[i].name, lit ? White : Text);
+    const int after = left + (10 + Canvas::width(places[i].name)) * scale;
     if (opens(i)) write(after, focus.wards ? "-" : "+", lit ? White : Muted);
     else if (focus.on == i + 3) write(after, tags[i], Muted);
   }
-  if (count <= kRows) return;
-  if (end < count) c.text(x, kListY + kRows * kListStep, "+" + std::to_string(count - end) + " MORE", Muted);
+  if (tall || count <= kRows) return;
+  if (end < count) c.text(kPanelX, kListY + kRows * kListStep, "+" + std::to_string(count - end) + " MORE", Muted);
   constexpr int length = kRows * kListStep - 4;
   const int bar = std::max(8, length * kRows / count);
   c.rect(kScrollX, kListY, 2, length, Off);
@@ -555,7 +594,7 @@ void Chizu::drawHint(Canvas& c, const View& v, const Town& t, int place) const {
   const int name = Canvas::width(t.name), w = name + 8 + (tag.empty() ? 0 : Canvas::width(tag) + 4), h = 11;
   const int x = p.x + 6 + w < kMapW ? p.x + 6 : p.x - 5 - w, y = std::clamp(p.y - h / 2, 1, kMapH - h - 1);
   c.rect(x, y, w, h, Ink);
-  c.frame(x, y, w, h, visited ? Pin : Muted, visited ? Pin : Muted);
+  c.frame({x, y, x + w, y + h}, visited ? Pin : Muted, visited ? Pin : Muted);
   c.text(x + 4, y + 3, t.name, White);
   c.text(x + 8 + name, y + 3, tag, Muted);
   if (visited) drawPins(c, {{p, !v.level, place}}, {0, 0}, place);
@@ -579,7 +618,7 @@ void Chizu::draw(Canvas& c, const View& v, const Scene& scene, const Focus& focu
       const auto& [lat, lon, w, h, at] = kAreas[i];
       const Box b = bounds(i, 0);
       drawMap(c, 0, {b.x0, b.y0}, {at.x, at.y, at.x + w, at.y + h}, focus.prefecture);
-      if (i) c.frame(at.x - 1, at.y - 1, w + 2, h + 2, Coast, Coast);
+      if (i) c.frame({at.x - 1, at.y - 1, at.x + w + 1, at.y + h + 1}, Coast, Coast);
     }
   }
   drawPins(c, scene.pins, v.from, focus.chosen);
