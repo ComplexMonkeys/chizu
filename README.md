@@ -1,0 +1,40 @@
+# chizu
+
+*Chizu* (地図, Japanese for "map") draws a pixel map of Japan that lights up the prefectures you have visited.
+
+## Usage
+
+Needs a C++26 compiler with `#embed` (GCC 15+ or Clang 19+) and zlib.
+
+```sh
+make
+./chizu places.txt map.png          # all of japan
+./chizu places.txt map.png sapporo  # zoomed in on a town
+```
+
+## Your places
+
+Create a text file with the towns you have visited, one name per line, oldest first:
+
+```
+# lines can have comments
+Sapporo
+Naha
+```
+
+Pass its path as the first argument. The file can have any name and be in any folder, for example `./chizu ~/travel/japan.txt map.png`. Run the command again after adding a town to update the map.
+
+Names are in English letters, and upper or lower case doesn't matter. An unknown name stops the program with an error. When several towns share a name, the largest one is used.
+
+## Map data
+
+`map.bin` is built into the program. To recreate it, run `make raw` to download the sources and `make map` to pack them (needs libpng, curl and unzip):
+
+- municipality borders: [smartnews-smri/japan-topography](https://github.com/smartnews-smri/japan-topography), based on MLIT National Land Numerical Information (N03, 2021)
+- elevation: [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS
+- towns: [GeoNames](https://www.geonames.org/), CC BY 4.0
+- lakes: [Natural Earth](https://www.naturalearthdata.com/)
+
+## License
+
+GPL-3.0. The map data keeps the terms of its sources above.
