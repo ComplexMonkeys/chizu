@@ -398,7 +398,7 @@ Scene Chizu::layout(int area, int level, int chosen) const {
   std::vector<Box> used;
   std::vector<Point> spots;
   const auto find = [&](const Town& t) { return m.find(t.lat, t.lon); };
-  const auto crowded = [&](Point p, int gap) { return std::ranges::any_of(spots, [&](Point q) { return std::hypot(p.x - q.x, p.y - q.y) < gap; }); };
+  const auto crowded = [&](Point p, int gap) { return std::ranges::any_of(spots, [&](Point q) { return (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y) < gap * gap; }); };
   const bool all = level == kLevels - 1;
   std::vector<Point> towns;
   if (all) for (const Town& t : atlas.towns) if (t.kind != "-") towns.push_back(find(t));
