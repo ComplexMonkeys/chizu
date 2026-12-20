@@ -43,7 +43,7 @@ struct App {
   }
 
   void point(Point p) {
-    focus.on = at(p), focus.dot = nullptr;
+    focus.on = at(p), focus.dot = nullptr, focus.prefecture = chizu.squareAt(p);
     if (focus.on >= 0 || p.x >= kMapW) return;
     int reach = 6;
     for (const Dot& dot : scene.dots) if (const int d = distance(p, dot.at); d < reach) reach = d, focus.dot = dot.town;
@@ -124,7 +124,7 @@ struct App {
     point(p);
   }
 
-  void cancel() { down = moved = false, focus.on = -1, focus.dot = nullptr, focus.held = false; }
+  void cancel() { down = moved = false, focus.on = -1, focus.dot = nullptr, focus.prefecture = 0, focus.held = false; }
 
   const uint32_t* draw() {
     chizu.draw(canvas, view, scene, focus);
