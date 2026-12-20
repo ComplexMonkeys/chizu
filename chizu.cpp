@@ -47,7 +47,8 @@ constexpr string_view kFont[] = {
     "###/#.#/###/#.#/###", "###/#.#/###/..#/###", "..#/..#/.#./#../#..", ".../.../###/.../...", ".../.#./###/.#./..."};
 
 struct Point { int x, y; };
-struct Town { int people, prefecture; bool capital; double lat, lon; string name; };
+struct Town { int people, prefecture; bool capital; double lat, lon; string kind, name; };
+struct Atlas { std::vector<string> prefectures; std::vector<Town> towns; };
 
 // the whole country at one zoom level: 0 = water, else (prefecture - 1) * 5 + shade + 1
 struct Map : Layer {
@@ -148,15 +149,34 @@ void drawMap(Canvas& c, const Map& m, Point from, Point to, int w, int h, const 
   }
 }
 
-const Town& lookup(const std::vector<Town>& towns, string_view name) {
-  const auto same = [](char a, char b) { return std::tolower(uint8_t(a)) == std::tolower(uint8_t(b)); };
-  const auto found = std::ranges::find_if(towns, [&](const Town& t) { return std::ranges::equal(t.name, name, same); });
-  if (found == towns.end()) throw std::runtime_error("unknown town: " + string(name));
-  return *found;
+// lowercase letters only, so case, spaces and hyphens don't matter
+string letters(string_view s) {
+  string out;
+  for (const char c : s) if (std::isalpha(uint8_t(c))) out += char(std::tolower(uint8_t(c)));
+  return out;
+}
+
+// finds "fuchu", "fuchu, hiroshima" or "fuchu-shi, hiroshima"
+const Town& lookup(const Atlas& atlas, const string& text) {
+  const size_t comma = std::min(text.find(','), text.size());
+  const string name = letters(text.substr(0, comma)), area = letters(text.substr(comma));
+  const auto prefecture = [&](const Town& t) { return atlas.prefectures[t.prefecture - 1]; };
+  const auto full = [&](const Town& t) { return t.name + (t.kind == "-" ? "" : "-" + t.kind) + ", " + prefecture(t); };
+
+  const Town* best = nullptr;
+  string others;
+  for (const Town& t : atlas.towns) {
+    if ((name != letters(t.name) && name != letters(t.name + t.kind)) || (!area.empty() && area != letters(prefecture(t)))) continue;
+    if (!best) best = &t;
+    else if (t.kind != "-") others += (others.empty() ? "" : "; ") + full(t);
+  }
+  if (!best) throw std::runtime_error("unknown town: " + text);
+  if (!others.empty()) std::cerr << std::format("{}: using {}, not {}\n", text, full(*best), others);
+  return *best;
 }
 
 // one town per line, # starts a comment
-std::vector<Town> loadPlaces(const string& path, const std::vector<Town>& towns) {
+std::vector<Town> loadPlaces(const string& path, const Atlas& atlas) {
   std::ifstream in(path);
   if (!in) throw std::runtime_error("cannot read " + path);
   std::vector<Town> places;
@@ -164,7 +184,7 @@ std::vector<Town> loadPlaces(const string& path, const std::vector<Town>& towns)
     line.resize(std::min(line.size(), line.find('#')));
     line.erase(line.find_last_not_of(" \t\r") + 1);
     line.erase(0, line.find_first_not_of(" \t"));
-    if (!line.empty()) places.push_back(lookup(towns, line));
+    if (!line.empty()) places.push_back(lookup(atlas, line));
   }
   return places;
 }
@@ -244,21 +264,22 @@ int main(int argc, char** argv) try {
   if (uncompress(data.data(), &size, kPacked + 4, sizeof kPacked - 4) != Z_OK) throw std::runtime_error("broken map data");
   const Map far{kFar, data.data()}, near{kNear, far.px + far.w * far.h};
 
-  std::vector<Town> towns;
+  Atlas atlas{std::vector<string>(47), {}};
   std::istringstream list(string(near.px + near.w * near.h, far.px + size));
-  for (Town t; list >> t.people >> t.prefecture >> t.capital >> t.lat >> t.lon && std::getline(list >> std::ws, t.name);) towns.push_back(t);
+  for (string& p : atlas.prefectures) std::getline(list, p);
+  for (Town t; list >> t.people >> t.prefecture >> t.capital >> t.lat >> t.lon >> t.kind && std::getline(list >> std::ws, t.name);) atlas.towns.push_back(t);
 
-  const std::vector<Town> places = loadPlaces(argv[1], towns);
+  const std::vector<Town> places = loadPlaces(argv[1], atlas);
   std::set<int> open;
   for (const Town& t : places) open.insert(t.prefecture);
 
   Canvas c;
   if (argc > 3) {
-    const Town& target = lookup(towns, argv[3]);
+    const Town target = lookup(atlas, argv[3]);
     const Point p = near.find(target.lat, target.lon);
     const Point from{std::clamp(p.x - kMapW / 2, 0, near.w - kMapW), std::clamp(p.y - kMapH / 2, 0, near.h - kMapH)};
     drawMap(c, near, from, {0, 0}, kMapW, kMapH, open);
-    drawTowns(c, near, from, places, towns);
+    drawTowns(c, near, from, places, atlas.towns);
     for (const Town& t : places) if (const Point q = near.find(t.lat, t.lon); q.x - from.x < kMapW) drawPin(c, {q.x - from.x, q.y - from.y}, false);
   } else {
     // okinawa and its islands go in a box in the empty corner

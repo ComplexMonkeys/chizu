@@ -19,12 +19,15 @@ Create a text file with the towns you have visited, one name per line, oldest fi
 ```
 # lines can have comments
 Sapporo
+Fuchu, Hiroshima
 Naha
 ```
 
 Pass its path as the first argument. The file can have any name and be in any folder, for example `./chizu ~/travel/japan.txt map.png`. Run the command again after adding a town to update the map.
 
-Names are in English letters, and upper or lower case doesn't matter. An unknown name stops the program with an error. When several towns share a name, the largest one is used.
+Names are in English letters. Upper or lower case, spaces and hyphens don't matter. An unknown name stops the program with an error.
+
+When several towns share a name, the largest one is used and the program lists the others. Add the prefecture to pick one, as in `Fuchu, Hiroshima`. If that still isn't enough, add the type of town too, as in `Fuchu-shi, Hiroshima`.
 
 ## Map data
 

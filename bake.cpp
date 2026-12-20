@@ -7,6 +7,8 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -22,7 +24,7 @@ constexpr int kTile = 256, kTileX = 107, kTileY = 45, kTilesX = 10, kTilesY = 11
 constexpr int kHeightW = kTilesX * kTile, kHeightH = kTilesY * kTile;
 
 struct Shape { int prefecture; std::vector<std::vector<Spot>> rings; };
-struct Town { int people, prefecture; bool capital; double lat, lon; string name; };
+struct Town { int people, prefecture; bool capital; double lat, lon; string kind, name; };
 
 string read(const string& path) {
   std::ifstream in(path, std::ios::binary);
@@ -165,22 +167,99 @@ string shortName(string name, const string& aliases) {
   return name;
 }
 
-std::vector<Town> loadTowns(const string& near) {
-  std::vector<Town> towns;
+// geonames columns: 2 ascii name, 3 aliases, 4 lat, 5 lon, 6 class, 7 code, 10 prefecture, 11 city or district, 14 population
+using Row = std::vector<string>;
+
+Row split(const string& text, char by) {
+  Row out;
+  std::istringstream in(text);
+  for (string s; std::getline(in, s, by);) out.push_back(s);
+  return out;
+}
+
+// lowercase letters only, so nasu-shiobara and nasushiobara are the same
+string letters(string_view s) {
+  string out;
+  for (const char c : s) if (std::isalpha(uint8_t(c))) out += char(std::tolower(uint8_t(c)));
+  return out;
+}
+
+// fuchu-shi -> fuchu and shi
+std::pair<string, string> splitKind(const string& name) {
+  const size_t at = name.find_last_of("- ");
+  if (at != string::npos)
+    for (const char* kind : {"shi", "machi", "cho", "mura", "son", "ku"}) if (letters(name.substr(at)) == kind) return {name.substr(0, at), kind};
+  return {name, ""};
+}
+
+// prefecture names in order, then towns with the largest first
+string loadTowns(const string& near) {
+  std::vector<Row> settlements, areas;
   std::istringstream in(read("raw/JP.txt"));
   for (string line; std::getline(in, line);) {
-    // geonames columns: 2 ascii name, 3 aliases, 4 lat, 5 lon, 6 class, 7 code, 14 population
-    std::vector<string> c;
-    std::istringstream columns(line);
-    for (string s; std::getline(columns, s, '\t');) c.push_back(s);
-    const int people = std::stoi(c.at(14));
-    if (c[6] != "P" || (!people && !c[7].starts_with("PPLA"))) continue;
-    const double lat = std::stod(c[4]), lon = std::stod(c[5]);
-    if (const int p = prefectureAt(near, lat, lon)) towns.push_back({people, p, c[7] == "PPLA" || c[7] == "PPLC", lat, lon, shortName(c[2], c[3])});
-    else std::cerr << "skipped, not on the map: " << c[2] << '\n';
+    Row c = split(line, '\t');
+    if (c.at(6) == "P") settlements.push_back(std::move(c));
+    else if (c[6] == "A") areas.push_back(std::move(c));
   }
+
+  const auto spot = [&](const Row& c) { return prefectureAt(near, std::stod(c[4]), std::stod(c[5])); };
+  const auto capital = [](const Row& c) { return c[7] == "PPLA" || c[7] == "PPLC"; };
+  std::map<string, int> prefectures;
+  for (const Row& c : settlements) if (capital(c)) prefectures[c[10]] = spot(c);
+  std::vector<string> names(47);
+  for (const Row& c : areas) if (c[7] == "ADM1") names.at(prefectures.at(c[10]) - 1) = c[2].substr(0, c[2].find_first_of(" -"));
+
+  std::vector<Town> towns;
+  const auto add = [&](const Row& at, int people, bool isCapital, const string& kind, const string& name) {
+    if (spot(at)) towns.push_back({people, prefectures.at(at[10]), isCapital, std::stod(at[4]), std::stod(at[5]), kind, name});
+    else std::cerr << "skipped, not on the map: " << name << '\n';
+  };
+
+  std::map<string, std::vector<const Row*>> nearby;
+  for (const Row& c : settlements) nearby[c[10]].push_back(&c);
+  std::set<const Row*> merged;
+
+  // every city, town and village, placed at the settlement with its name
+  for (const Row& c : areas) {
+    if (c[7] != "ADM2" && c[7] != "ADM3") continue;
+    auto [name, kind] = splitKind(c[2]);
+    const Row aliases = split(c[3], ',');
+    for (size_t i = 0; kind.empty() && i < aliases.size(); ++i) kind = splitKind(aliases[i]).second;
+    // wards count only in tokyo, elsewhere they are parts of a city
+    if (kind.empty() || (kind == "ku" && c[7] == "ADM3")) continue;
+    if (name.ends_with(" Town")) name.resize(name.size() - 5);
+
+    const string key = letters(name);
+    const Row* center = nullptr;
+    int people = std::stoi(c[14]);
+    std::pair best{false, -1};
+    bool isCapital = false;
+    for (const Row* s : nearby[c[10]]) {
+      const double distance = std::hypot(std::stod((*s)[4]) - std::stod(c[4]), std::stod((*s)[5]) - std::stod(c[5]));
+      const bool inside = (*s)[11] == c[11];
+      if (!inside && distance > 0.1) continue;
+      const string own = shortName((*s)[2], (*s)[3]);
+      const bool same = letters(own) == key;
+      if (!same && !(inside && std::ranges::contains(split((*s)[3], ','), key, letters))) continue;
+      const int size = std::stoi((*s)[14]);
+      // without a population and right in the middle, it only marks the area
+      const std::pair rank{same && (size || distance > 0.04), size};
+      if (same) merged.insert(s), isCapital |= capital(*s), name = own;
+      if (rank > best) best = rank, center = s, people = std::max(people, size);
+    }
+    add(center ? *center : c, people, isCapital, kind, name);
+  }
+
+  // other settlements with a known population
+  for (const Row& c : settlements)
+    if (const int people = std::stoi(c[14]); !merged.contains(&c) && (people || c[7].starts_with("PPLA"))) add(c, people, capital(c), "-", shortName(c[2], c[3]));
   std::ranges::stable_sort(towns, std::greater{}, &Town::people);
-  return towns;
+
+  string out;
+  for (const string& n : names) out += n + '\n';
+  for (const Town& t : towns) out += std::format("{} {} {} {:.3f} {:.3f} {} {}\n", t.people, t.prefecture, int(t.capital), t.lat, t.lon, t.kind, t.name);
+  std::cout << std::format("{} towns, {} capitals\n", towns.size(), std::ranges::count_if(towns, &Town::capital));
+  return out;
 }
 
 int main() try {
@@ -192,9 +271,7 @@ int main() try {
   const std::vector<double> heights = loadHeights();
   string data = bake(kFar, 900, shapes, heights);
   const string near = bake(kNear, 790, shapes, heights);
-  data += near;
-  const std::vector<Town> towns = loadTowns(near);
-  for (const Town& t : towns) data += std::format("{} {} {} {:.3f} {:.3f} {}\n", t.people, t.prefecture, int(t.capital), t.lat, t.lon, t.name);
+  data += near + loadTowns(near);
 
   uLongf size = compressBound(data.size());
   string packed(size, 0);
@@ -203,7 +280,7 @@ int main() try {
   std::ofstream out("map.bin", std::ios::binary);
   out.write(reinterpret_cast<const char*>(&full), 4).write(packed.data(), std::streamsize(size));
   if (!out.flush()) throw std::runtime_error("cannot write map.bin");
-  std::cout << std::format("{} KB, {} towns, {} capitals\n", size / 1024, towns.size(), std::ranges::count_if(towns, &Town::capital));
+  std::cout << size / 1024 << " KB\n";
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';
   return 1;
