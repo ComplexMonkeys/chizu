@@ -439,9 +439,10 @@ void Chizu::drawPanel(Canvas& c, const View& v, const Focus& focus) const {
     c.text(kMapW + 6 + (w - Canvas::width(buttons[i])) / 2, y + 4, buttons[i], pressed || on ? White : usable(i, v.level) ? Text : Muted);
   }
 
-  c.text(x, 92, "UNLOCKED", Muted);
-  c.text(x, 101, (opened < 10 ? "0" : "") + std::to_string(opened) + "/47", White, 2);
-  for (int i = 0; i < 47; ++i) c.rect(x + i % 12 * 5, 117 + i / 12 * 5, 4, 4, i < opened ? Green : Off);
+  c.text(x, 87, "PREFECTURES", Muted);
+  c.text(x, 94, "UNLOCKED", Muted);
+  c.text(x, 103, (opened < 10 ? "0" : "") + std::to_string(opened) + "/47", White, 2);
+  for (int i = 0; i < 47; ++i) c.rect(x + i % 12 * 5, 119 + i / 12 * 5, 4, 4, i < opened ? Green : Off);
   c.text(x, 148, "VISITED", Muted);
   const int end = std::min(count, focus.top + kRows);
   for (int i = focus.top; i < end; ++i) {
