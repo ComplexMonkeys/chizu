@@ -55,4 +55,4 @@ When several towns share a name, the largest one is used and the program lists t
 
 ## License
 
-GPL-3.0. The map data keeps the terms of its sources above.
+GPL-3.0. `font.woff2` is [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), OFL-1.1. The map data keeps the terms of its sources above.

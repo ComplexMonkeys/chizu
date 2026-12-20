@@ -10,7 +10,7 @@ PLACES = places.txt
 web: chizu dist/chizu.js
 	./chizu $(PLACES) dist/map.png
 	sed 's/[[:space:]]*#.*//; /^[[:space:]]*$$/d' $(PLACES) > dist/places.txt
-	cp index.html dist/
+	cp index.html font.woff2 dist/
 
 dist/chizu.js: web.cpp chizu.hpp map.hpp map.bin
 	mkdir -p dist

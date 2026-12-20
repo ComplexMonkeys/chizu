@@ -3,15 +3,76 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Pixel map of Japan that lights up the prefectures I have visited">
-<meta name="theme-color" content="#07110d">
+<meta name="theme-color" content="#0d0d0d">
 <title>chizu</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="https://verkko.dev/favicon.svg">
+<script>
+  // shown inside another page, only the map is needed
+  if (parent !== window) document.documentElement.className = 'embedded';
+</script>
 <style>
-  html, body { height: 100%; margin: 0; background: #07110d; color: #bdeccd; font: 16px monospace; }
-  body { display: grid; place-items: center; overflow: hidden; }
-  canvas { image-rendering: pixelated; touch-action: none; user-select: none; -webkit-user-select: none; outline: none; }
+  @font-face { font-family: 'JetBrains Mono'; src: url('font.woff2') format('woff2'); font-weight: 100 800; font-display: swap; }
+  :root { --accent: #4ade80; --bright: #fafafa; --text: #d4d4d4; --muted: #8a8a8a; --line: #2a2a2a; }
+  * { box-sizing: border-box; margin: 0; }
+  body { display: flex; flex-direction: column; min-height: 100vh; background: #0d0d0d; color: var(--text); font: 14px/20px 'JetBrains Mono', monospace; -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-decoration: none; }
+  a:hover { color: var(--bright); text-decoration: underline; }
+
+  header { border-bottom: 1px solid var(--line); }
+  header div, main, footer div { width: 100%; max-width: 64rem; margin: 0 auto; padding: 0 24px; }
+  header div, footer div { display: flex; flex-wrap: wrap; justify-content: space-between; }
+  header div { align-items: center; gap: 12px; min-height: 56px; padding-block: 8px; }
+  header nav { display: flex; gap: 20px; }
+  .home { color: var(--bright); font-size: 16px; line-height: 24px; font-weight: 700; }
+  .home:hover { text-decoration: none; }
+  .home span { color: var(--muted); font-weight: 400; }
+  .home::after { content: ''; display: inline-block; width: 9px; height: 18px; margin-left: 4px; background: var(--accent); transform: translateY(3px); }
+  .accent { color: var(--accent); }
+
+  main { flex-grow: 1; padding-top: 64px; }
+  main p, footer { color: var(--muted); }
+  h1 { margin: 8px 0 44px; color: var(--bright); font-size: 20px; line-height: 28px; font-weight: 400; }
+  canvas { display: block; outline: 1px solid var(--line); border-radius: 6px; image-rendering: pixelated; touch-action: none; user-select: none; -webkit-user-select: none; }
+  footer { margin-top: 64px; border-top: 1px solid var(--line); font-size: 13px; }
+  footer div { gap: 8px 24px; padding-block: 20px; }
+
+  @media (max-width: 640px) {
+    main { display: flex; flex-direction: column; padding-top: 40px; }
+    h1 { margin-bottom: 28px; }
+    canvas { align-self: center; border-radius: 0; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .home::after { animation: blink 1s step-end infinite; }
+    @keyframes blink { 50% { opacity: 0; } }
+  }
+
+  .embedded body { display: grid; place-items: center; overflow: hidden; background: #07110d; }
+  .embedded :is(header, footer, h1, p) { display: none; }
+  .embedded main { width: auto; padding: 0; }
+  .embedded canvas { margin: 0; outline: 0; border-radius: 0; }
 </style>
-<canvas width="370" height="322" role="img" aria-label="Pixel map of Japan with the visited prefectures in green"></canvas>
+
+<header>
+  <div>
+    <a class="home" href="https://verkko.dev/"><b class="accent">~/</b>verkko.dev<span>/chizu</span></a>
+    <nav>
+      <a href="https://verkko.dev/">verkko.dev</a>
+      <a href="https://github.com/ComplexMonkeys/chizu">source</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <p><span class="accent">$</span> ./chizu places.txt</p>
+  <h1>Pixel map of Japan that lights up where I have been.</h1>
+  <canvas width="370" height="322" role="img" aria-label="Pixel map of Japan with the visited prefectures in green"></canvas>
+</main>
+<footer>
+  <div>
+    <p>exit 0 · click or scroll to zoom, drag to move</p>
+    <p>map data: MLIT, GeoNames, Natural Earth, Terrain Tiles</p>
+  </div>
+</footer>
+
 <script type="module">
   import load from './chizu.js';
 
@@ -19,11 +80,14 @@
   const context = canvas.getContext('2d');
   const cursors = ['default', 'pointer', 'zoom-in', 'grab', 'grabbing'];
   const { width, height } = canvas;
+  const embedded = parent !== window;
 
   // whole screen pixels keep the map sharp
   const resize = () => {
     const ratio = devicePixelRatio;
-    const fit = Math.min((innerWidth * ratio) / width, (innerHeight * ratio) / height);
+    const page = document.documentElement.clientWidth;
+    const room = embedded || page <= 640 ? page : Math.min(page, 1024) - 48;
+    const fit = Math.min((room * ratio) / width, (innerHeight * ratio) / height);
     canvas.style.width = `${((fit < 1 ? fit : Math.floor(fit)) * width) / ratio}px`;
   };
   resize();
@@ -138,8 +202,11 @@
     };
     addEventListener('keydown', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey || !Object.hasOwn(keys, e.key)) return;
+      // the page around the map can close it
+      if (embedded && e.key === 'Escape') parent.postMessage('close', location.origin);
+      // the whole map can't move, so the page scrolls instead
+      if (keys[e.key]() === 0) return;
       e.preventDefault();
-      keys[e.key]();
       redraw();
     });
   } catch (error) {

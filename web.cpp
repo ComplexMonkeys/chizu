@@ -133,6 +133,10 @@ EMSCRIPTEN_KEEPALIVE void cancel() { app->cancel(); }
 EMSCRIPTEN_KEEPALIVE int move(int x, int y) { return app->move({x, y}), app->cursor({x, y}); }
 EMSCRIPTEN_KEEPALIVE void zoom(int step, int x, int y) { app->zoom(step, {x, y}); }
 EMSCRIPTEN_KEEPALIVE void scroll(int rows) { app->scroll(app->focus.top + rows); }
-EMSCRIPTEN_KEEPALIVE void pan(int x, int y) { if (app->view.level) app->show({app->view.level, app->view.area, {app->view.from.x + x, app->view.from.y + y}}); }
+EMSCRIPTEN_KEEPALIVE int pan(int x, int y) {
+  const auto& [level, area, from] = app->view;
+  if (level) app->show({level, area, {from.x + x, from.y + y}});
+  return level;
+}
 EMSCRIPTEN_KEEPALIVE const uint32_t* draw() { return app->draw(); }
 }
