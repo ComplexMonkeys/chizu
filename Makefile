@@ -32,4 +32,4 @@ raw:
 	$(CURL) -o raw/JP.zip https://download.geonames.org/export/dump/JP.zip
 	unzip -o raw/JP.zip JP.txt -d raw
 
-.PHONY: web map
+.PHONY: web map raw
