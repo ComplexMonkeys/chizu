@@ -26,8 +26,9 @@ constexpr Layer kNear = kLayers[2];
 constexpr int kTile = 256, kTileX = 428, kTileY = 180, kTilesX = 40, kTilesY = 44;
 constexpr int kHeightW = kTilesX * kTile, kHeightH = kTilesY * kTile;
 
-struct Shape { int prefecture; std::vector<std::vector<Spot>> rings; };
-struct Town { int people, prefecture; bool capital; double lat, lon; string kind, name; };
+// areas are prefecture * 256 + town, lakes are negative
+struct Shape { int area; std::vector<std::vector<Spot>> rings; };
+struct Town { int people, prefecture, area; bool capital; double lat, lon; string kind, name; };
 
 string read(const string& path) {
   std::ifstream in(path, std::ios::binary);
@@ -35,18 +36,19 @@ string read(const string& path) {
   return {std::istreambuf_iterator<char>(in), {}};
 }
 
-// takes only the rings out of a geojson file, for features the filter accepts
-template <class Filter>
-void loadShapes(const string& path, int prefecture, Filter wanted, std::vector<Shape>& shapes) {
+// takes only the rings out of a geojson file, areaOf gives the area of a feature or 0 to skip it
+template <class AreaOf>
+void loadShapes(const string& path, AreaOf areaOf, std::vector<Shape>& shapes) {
   const string json = read(path);
   constexpr string_view mark = "\"Feature\"";
   for (size_t start = json.find(mark), end; start != string::npos; start = end) {
     end = json.find(mark, start + 1);
     const string_view feature = string_view(json).substr(start, end - start);
     const size_t coordinates = feature.find("\"coordinates\"");
-    if (coordinates == string_view::npos || !wanted(feature)) continue;
+    const int area = coordinates == string_view::npos ? 0 : areaOf(feature);
+    if (!area) continue;
 
-    Shape shape{prefecture, {{}}};
+    Shape shape{area, {{}}};
     int closed = 0;
     for (const char* p = feature.data() + feature.find('[', coordinates); *p != '}'; ++p) {
       if (*p == ']') {
@@ -97,12 +99,14 @@ void fill(std::vector<int>& grid, const Layer& layer, const Shape& shape) {
   for (int y = 0; y < layer.h; ++y) {
     std::ranges::sort(hits[y]);
     for (size_t i = 0; i + 1 < hits[y].size(); i += 2)
-      for (int x = std::max(0, int(std::ceil(hits[y][i] - 0.5))); x < std::min(layer.w, int(std::ceil(hits[y][i + 1] - 0.5))); ++x) grid[y * layer.w + x] = shape.prefecture;
+      for (int x = std::max(0, int(std::ceil(hits[y][i] - 0.5))); x < std::min(layer.w, int(std::ceil(hits[y][i + 1] - 0.5))); ++x) grid[y * layer.w + x] = shape.area;
   }
 }
 
-// one byte per pixel: 0 = water, else (prefecture - 1) * 5 + shade + 1
-string bake(const Layer& layer, double steep, const std::vector<Shape>& shapes, const std::vector<float>& heights) {
+// one byte per pixel, land: 0 = water, else (prefecture - 1) * 5 + shade + 1, towns: number inside the prefecture
+struct Baked { string land, towns; };
+
+Baked bake(const Layer& layer, double steep, const std::vector<Shape>& shapes, const std::vector<float>& heights) {
   const auto [zoom, w, h] = layer;
   std::vector<int> grid(w * h);
   for (const Shape& s : shapes) fill(grid, layer, s);
@@ -138,14 +142,15 @@ string bake(const Layer& layer, double steep, const std::vector<Shape>& shapes, 
   for (int y = 0; y < h; ++y)
     for (int x = 0; x < w; ++x)
       for (int i = 0; i < 9; ++i) smooth[index(x, y)] += std::max(0.0f, z[index(x + i % 3 - 1, y + i / 3 - 1)]) / 9;
-  string out(w * h, 0);
+  Baked out{string(w * h, 0), string(w * h, 0)};
   for (int y = 0; y < h; ++y)
     for (int x = 0; x < w; ++x) {
-      const int prefecture = grid[index(x, y)];
-      if (prefecture <= 0) continue;
+      const int area = grid[index(x, y)];
+      if (area <= 0) continue;
       const double slope = (smooth[index(x + 1, y)] - smooth[index(x - 1, y)] + smooth[index(x, y + 1)] - smooth[index(x, y - 1)]) / 2;
       const double light = 0.22 + std::clamp(0.5 + slope / steep, 0.0, 1.0) * 0.5 + std::min(smooth[index(x, y)] / 2600, 1.0f) * 0.28;
-      out[index(x, y)] = char((prefecture - 1) * 5 + std::clamp(int(light * 5), 0, 4) + 1);
+      out.towns[index(x, y)] = char(area % 256);
+      out.land[index(x, y)] = char((area / 256 - 1) * 5 + std::clamp(int(light * 5), 0, 4) + 1);
     }
   return out;
 }
@@ -159,6 +164,38 @@ int prefectureAt(const string& near, double lat, double lon) {
       for (int x = std::max(0, px - r); x <= std::min(kNear.w - 1, px + r); ++x)
         if (const int v = uint8_t(near[y * kNear.w + x])) return (v + 4) / 5;
   return 0;
+}
+
+// number of the town at a spot inside its prefecture, or the nearest one
+int townAt(const Baked& closest, int prefecture, double lat, double lon) {
+  const auto [zoom, w, h] = std::end(kLayers)[-1];
+  const Spot s = project(lat, lon);
+  const int px = int(s.x * std::exp2(zoom)), py = int(s.y * std::exp2(zoom));
+  for (int r = 0; r < 64; ++r)
+    for (int y = std::max(0, py - r); y <= std::min(h - 1, py + r); ++y)
+      for (int x = std::max(0, px - r); x <= std::min(w - 1, px + r); ++x)
+        if ((uint8_t(closest.land[y * w + x]) + 4) / 5 == prefecture) return uint8_t(closest.towns[y * w + x]);
+  throw std::runtime_error("no land near a town");
+}
+
+// moves a spot that lands across a border or in the sea to the nearest one inside its town
+void moveInside(const Baked& closest, int prefecture, int area, double& lat, double& lon) {
+  const auto [zoom, w, h] = std::end(kLayers)[-1];
+  const double size = std::exp2(zoom);
+  const Spot s = project(lat, lon);
+  const int px = int(s.x * size), py = int(s.y * size);
+  const auto own = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && (uint8_t(closest.land[y * w + x]) + 4) / 5 == prefecture && uint8_t(closest.towns[y * w + x]) == area; };
+  if (own(px, py)) return;
+  // clear of the border when there is room
+  for (const int margin : {1, 0})
+    for (int r = 1; r < 8 + 64 * !margin; ++r)
+      for (int y = py - r; y <= py + r; ++y)
+        for (int x = px - r; x <= px + r; ++x)
+          if (own(x, y) && own(x - margin, y) && own(x + margin, y) && own(x, y - margin) && own(x, y + margin)) {
+            lat = latitude((y + 0.5) / size), lon = longitude((x + 0.5) / size);
+            return;
+          }
+  throw std::runtime_error("a town is far from its area");
 }
 
 // himimachi -> himi, but only when himi is a known name for it
@@ -195,8 +232,11 @@ std::pair<string, string> splitKind(const string& name) {
   return {name, ""};
 }
 
+// official names of the towns in a prefecture, in the order of their numbers
+using Names = std::vector<string>;
+
 // prefecture names in order, then towns with the largest first
-string loadTowns(const string& near) {
+string loadTowns(const string& near, const Baked& closest, const std::vector<Names>& official) {
   std::vector<Row> settlements, areas;
   std::istringstream in(read("raw/JP.txt"));
   for (string line; std::getline(in, line);) {
@@ -213,9 +253,21 @@ string loadTowns(const string& near) {
   for (const Row& c : areas) if (c[7] == "ADM1") names.at(prefectures.at(c[10]) - 1) = c[2].substr(0, c[2].find_first_of(" -"));
 
   std::vector<Town> towns;
-  const auto add = [&](const Row& at, int people, bool isCapital, const string& kind, const string& name) {
-    if (spot(at)) towns.push_back({people, prefectures.at(at[10]), isCapital, std::stod(at[4]), std::stod(at[5]), kind, name});
-    else std::cerr << "skipped, not on the map: " << name << '\n';
+  const auto add = [&](const Row& at, int people, bool isCapital, const string& kind, const string& name, int area = 0) {
+    if (!spot(at)) { std::cerr << "skipped, not on the map: " << name << '\n'; return; }
+    const int prefecture = prefectures.at(at[10]);
+    double lat = std::stod(at[4]), lon = std::stod(at[5]);
+    // tokyo has no town of its own, only wards
+    if (!area && !(kind == "-" && isCapital)) area = townAt(closest, prefecture, lat, lon);
+    if (area) moveInside(closest, prefecture, area, lat, lon);
+    towns.push_back({people, prefecture, area, isCapital, lat, lon, kind, name});
+  };
+  // the official name is more exact than the location, some towns are placed just across their border
+  const auto areaOf = [&](const Row& c, const Row& aliases) {
+    const Names& names = official[prefectures.at(c[10]) - 1];
+    const auto known = [&](const string& name) { return std::ranges::contains(aliases, name); };
+    const auto found = std::ranges::find_if(names, known);
+    return found != names.end() && std::ranges::count_if(names, known) == 1 ? int(found - names.begin()) + 1 : 0;
   };
 
   std::map<string, std::vector<const Row*>> nearby;
@@ -250,7 +302,7 @@ string loadTowns(const string& near) {
       if (same) merged.insert(s), isCapital |= capital(*s), name = own;
       if (rank > best) best = rank, center = s, people = std::max(people, size);
     }
-    add(center ? *center : c, people, isCapital, kind, name);
+    add(center ? *center : c, people, isCapital, kind, name, areaOf(c, aliases));
   }
 
   // other settlements with a known population
@@ -260,23 +312,46 @@ string loadTowns(const string& near) {
 
   string out;
   for (const string& n : names) out += n + '\n';
-  for (const Town& t : towns) out += std::format("{} {} {} {:.3f} {:.3f} {} {}\n", t.people, t.prefecture, int(t.capital), t.lat, t.lon, t.kind, t.name);
+  for (const Town& t : towns) out += std::format("{} {} {} {} {:.4f} {:.4f} {} {}\n", t.people, t.prefecture, t.area, int(t.capital), t.lat, t.lon, t.kind, t.name);
   std::cout << std::format("{} towns, {} capitals\n", towns.size(), std::ranges::count_if(towns, &Town::capital));
   return out;
 }
 
 int main() try {
   std::vector<Shape> shapes;
-  for (int i = 1; i <= 47; ++i) loadShapes(std::format("raw/{:02}.json", i), i, [](string_view f) { return f.contains("\"N03_007\":\""); }, shapes);
+  std::vector<Names> official(47);
+  for (int i = 1; i <= 47; ++i) {
+    std::map<string, int> towns;
+    const auto areaOf = [&](string_view feature) {
+      const auto field = [&](string_view name) {
+        const size_t at = feature.find(name);
+        if (at == string_view::npos) return string_view();
+        const string_view value = feature.substr(at + name.size());
+        return value.substr(0, value.find('"'));
+      };
+      // land without a town has no code, the wards of a city count as one town
+      const string_view code = field("\"N03_007\":\""), city = field("\"N03_003\":\"");
+      if (code.empty()) return 0;
+      const bool ward = city.ends_with("市");
+      const auto [town, added] = towns.try_emplace(string(ward ? city : code), int(towns.size()) + 1);
+      if (added) official[i - 1].emplace_back(ward ? city : field("\"N03_004\":\""));
+      return i * 256 + town->second;
+    };
+    loadShapes(std::format("raw/{:02}.json", i), areaOf, shapes);
+  }
   // lakes are drawn over the land
-  loadShapes("raw/lakes.geojson", -1, [](string_view f) { return !f.contains("\"Reservoir\""); }, shapes);
+  loadShapes("raw/lakes.geojson", [](string_view f) { return f.contains("\"Reservoir\"") ? 0 : -1; }, shapes);
 
   const std::vector<float> heights = loadHeights();
   // lower numbers give stronger shadows
   constexpr double steep[] = {900, 840, 790, 480, 300};
   std::vector<string> layers;
-  for (size_t i = 0; i < std::size(kLayers); ++i) layers.push_back(bake(kLayers[i], steep[i], shapes, heights));
-  const string towns = loadTowns(layers[2]);
+  Baked closest;
+  for (size_t i = 0; i < std::size(kLayers); ++i) {
+    closest = bake(kLayers[i], steep[i], shapes, heights);
+    layers.push_back(closest.land);
+  }
+  const string towns = loadTowns(layers[2], closest, official);
 
   string body;
   std::vector<uint32_t> index{uint32_t(towns.size())};
@@ -287,17 +362,20 @@ int main() try {
     compress2(reinterpret_cast<Bytef*>(packed.data()), &size, reinterpret_cast<const Bytef*>(part.data()), part.size(), 9);
     body.append(packed, 0, size);
   };
-  for (size_t i = 0; i < std::size(kLayers); ++i) {
-    const auto [zoom, w, h] = kLayers[i];
+  const auto addLayer = [&](const Layer& layer, const string& pixels) {
+    const auto [zoom, w, h] = layer;
     for (int top = 0; top < h; top += kSquare)
       for (int left = 0; left < w; left += kSquare) {
         string square(kSquare * kSquare, 0);
-        for (int y = top; y < std::min(h, top + kSquare); ++y) std::copy_n(&layers[i][y * w + left], std::min(kSquare, w - left), &square[(y - top) * kSquare]);
+        for (int y = top; y < std::min(h, top + kSquare); ++y) std::copy_n(&pixels[y * w + left], std::min(kSquare, w - left), &square[(y - top) * kSquare]);
         // squares with only sea take no space
         if (square.find_first_not_of('\0') == string::npos) index.push_back(uint32_t(body.size()));
         else add(square);
       }
-  }
+  };
+  for (size_t i = 0; i < std::size(kLayers); ++i) addLayer(kLayers[i], layers[i]);
+  // town borders only show at the closest zoom
+  addLayer(std::end(kLayers)[-1], closest.towns);
   add(towns);
   index.push_back(uint32_t(body.size()));
 

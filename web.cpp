@@ -29,14 +29,14 @@ struct App {
   }
   void show(View next) { show(next, focus.chosen); }
 
-  void scroll(int top) { focus.top = std::clamp(top, 0, std::max(0, int(chizu.places.size()) - kRows)); }
+  void scroll(int top) { focus.top = std::clamp(top, 0, std::max(0, int(chizu.rows(focus.wards).size()) - kRows)); }
 
   // how far the pointer is from a spot on the map
   int distance(Point p, Point spot) const { return std::max(std::abs(spot.x - view.from.x - p.x), std::abs(spot.y - view.from.y - p.y)); }
 
   // what is under the pointer, see Focus
   int at(Point p) const {
-    if (p.x >= kMapW) return panelAt(p, int(chizu.places.size()), focus.top);
+    if (p.x >= kMapW) return panelAt(p, chizu.rows(focus.wards), focus.top);
     int best = -1, reach = 6;
     for (const Mark& pin : scene.pins) if (const int d = distance(p, pin.at); d < reach) reach = d, best = pin.place + 3;
     return best;
@@ -73,12 +73,17 @@ struct App {
     if (p.x < kMapW) {
       if (on >= 0) {
         // bring it into the list too
-        if (town < focus.top || town >= focus.top + kRows) scroll(town - kRows / 2);
+        if (chizu.places[town].ward()) focus.wards = true;
+        const std::vector<int> rows = chizu.rows(focus.wards);
+        if (const int row = int(std::ranges::find(rows, town) - rows.begin()); row < focus.top || row >= focus.top + kRows) scroll(row - kRows / 2);
         zoom(1, p), show(view, town);
       } else if (view.level < kLevels - 1) zoom(1, p);
       else show(view, -1);
-    } else if (on >= 3) show(chizu.viewOf(chizu.places[town], std::max(view.level, kTownLevel)), town);
-    else if (on == 0) show({});
+    } else if (on >= 3) {
+      // the first click on tokyo opens it, the next one closes it
+      if (chizu.opens(town)) focus.wards = !focus.wards || focus.chosen != town, scroll(focus.top);
+      show(chizu.viewOf(chizu.places[town], std::max(view.level, kTownLevel)), town);
+    } else if (on == 0) show({});
     // from the whole map the button goes to the newest place
     else if (on == 1 && !view.level && !chizu.places.empty()) show(chizu.viewOf(chizu.newest, 1));
     else if (on > 0) zoom(on == 1 ? 1 : -1, {kMapW / 2, kMapH / 2});
@@ -103,7 +108,7 @@ struct App {
     if (onList(pressed)) {
       if (!moved) return;
       // the bar moves with the pointer, the names against it
-      const int rows = pressed.x >= kScrollX - 3 ? (p.y - pressed.y) * int(chizu.places.size()) / (kRows * kListStep) : (pressed.y - p.y) / kListStep;
+      const int rows = pressed.x >= kScrollX - 3 ? (p.y - pressed.y) * int(chizu.rows(focus.wards).size()) / (kRows * kListStep) : (pressed.y - p.y) / kListStep;
       scroll(startTop + rows), focus.on = -1;
     } else if (pressed.x >= kMapW) focus.held = at(p) == focus.on;
     else if (moved) {

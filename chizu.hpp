@@ -25,12 +25,13 @@ constexpr uint8_t kPacked[] = {
 };
 
 // shades run from dark to bright
-enum Color : uint8_t { Sea, Grid, Coast, Ink, Dim, Lit = Dim + 5, DimEdge = Lit + 5, LitEdge, Pin, Glow, White, Text, Muted, Green, Panel, Off, Button, Pressed, Bevel, Shadow, Colors };
+enum Color : uint8_t { Sea, Grid, Coast, Ink, Dim, Lit = Dim + 5, Been = Lit + 5, BeenEdge = Been + 5, DimEdge, LitEdge, DimTown, LitTown, Pin, Glow, White, Text, Muted, Green, Panel, Off, Button, Pressed, Bevel, Shadow, Colors };
 constexpr uint32_t kPalette[Colors] = {
     0x07110d, 0x12301f, 0x2a6b48, 0x06100a,
     0x161d1a, 0x1e2723, 0x27322d, 0x313e38, 0x3f4e46,
     0x0f4a26, 0x187036, 0x24994a, 0x3cc96a, 0x86f0a8,
-    0x0a120e, 0x062312, 0xfbbf24, 0xfff3c4, 0xe6ffee, 0xbdeccd, 0x5f9a78, 0x4ade80,
+    0x053a1e, 0x08502a, 0x0b6b38, 0x128f4b, 0x3fd083, 0x39ff88,
+    0x0a120e, 0x062312, 0x1b2420, 0x1a7036, 0xfbbf24, 0xfff3c4, 0xe6ffee, 0xbdeccd, 0x5f9a78, 0x4ade80,
     0x0c1f15, 0x1c3a29, 0x12402a, 0x1f7f41, 0x3cc96a, 0x08210f};
 
 // five rows per letter, rows separated by /
@@ -45,6 +46,8 @@ constexpr string_view kFont[] = {
     "###/..#/###/..#/###", "#.#/#.#/###/..#/..#", "###/#../###/..#/###", "###/#../###/#.#/###", "###/..#/..#/..#/..#",
     "###/#.#/###/#.#/###", "###/#.#/###/..#/###", "..#/..#/.#./#../#..", ".../.../###/.../...", ".../.#./###/.#./..."};
 
+constexpr int kLevels = std::size(kLayers);
+
 struct Point { int x, y; };
 struct Box {
   int x0, y0, x1, y1;
@@ -52,7 +55,15 @@ struct Box {
   bool overlaps(const Box& b) const { return x0 < b.x1 && b.x0 < x1 && y0 < b.y1 && b.y0 < y1; }
 };
 
-struct Town { int people, prefecture; bool capital; double lat, lon; string kind, name; };
+struct Town {
+  int people, prefecture, area;
+  bool capital;
+  double lat, lon;
+  string kind, name;
+  // only tokyo is a city without a town of its own, it consists of wards
+  bool tokyo() const { return !area; }
+  bool ward() const { return kind == "ku"; }
+};
 
 // unpacks the squares of map.bin when they are needed, and forgets them when there are many
 class Squares {
@@ -78,6 +89,8 @@ public:
   Squares() {
     int count = 0;
     for (const Layer& l : kLayers) count += squares(l.w) * squares(l.h);
+    // the closest layer comes twice, the second one has the towns
+    count += squares(kLayers[kLevels - 1].w) * squares(kLayers[kLevels - 1].h);
     ready.resize(count), index.resize(count + 3);
     std::memcpy(index.data(), kPacked, index.size() * 4);
     forget();
@@ -100,7 +113,9 @@ struct Map : Layer {
   Squares* squares;
   int first, columns;
 
-  int at(int x, int y) const { return x >= 0 && y >= 0 && x < w && y < h ? squares->get(first + y / kSquare * columns + x / kSquare)[y % kSquare * kSquare + x % kSquare] : 0; }
+  int at(int x, int y, int skip = 0) const { return x >= 0 && y >= 0 && x < w && y < h ? squares->get(first + skip + y / kSquare * columns + x / kSquare)[y % kSquare * kSquare + x % kSquare] : 0; }
+  // number of the town inside its prefecture, only the closest layer has them
+  int town(int x, int y) const { return at(x, y, columns * ::squares(h)); }
   int prefecture(int x, int y) const { return (at(x, y) + 4) / 5; }
   bool coast(int x, int y) const { return at(x - 1, y) || at(x + 1, y) || at(x, y - 1) || at(x, y + 1); }
   Point find(double lat, double lon) const {
@@ -117,7 +132,7 @@ constexpr Area kAreas[] = {
     {27.8, 140.4, 52, 58, {230, 260}}};  // ogasawara
 
 // a town opens at the close-up
-constexpr int kLevels = std::size(kLayers), kTownLevel = 2;
+constexpr int kTownLevel = 2;
 
 struct Atlas {
   std::unique_ptr<Squares> data = std::make_unique<Squares>();
@@ -138,7 +153,7 @@ struct Atlas {
       Town t;
       int capital, name;
       char kind[8];
-      std::sscanf(line, "%d %d %d %lf %lf %7s %n", &t.people, &t.prefecture, &capital, &t.lat, &t.lon, kind, &name);
+      std::sscanf(line, "%d %d %d %d %lf %lf %7s %n", &t.people, &t.prefecture, &t.area, &capital, &t.lat, &t.lon, kind, &name);
       t.capital = capital, t.kind = kind, t.name.assign(line + name, end);
       land.push_back(project(t.lat, t.lon));
       towns.push_back(std::move(t));
@@ -233,23 +248,28 @@ struct Scene { std::vector<Dot> dots; std::vector<Label> labels; std::vector<Mar
 // what is on screen, from is the map position of the top left corner
 struct View { int level = 0, area = 0; Point from{}; };
 
-// what the user is doing: on is what the pointer is on, 0-2 = buttons, 3 and up = visited towns, dot is for towns not visited
-struct Focus { int on = -1; const Town* dot = nullptr; bool held = false; int chosen = -1, top = 0; };
+// what the user is doing: on is what the pointer is on, 0-2 = buttons, 3 and up = visited towns, dot is for towns not visited, wards is whether the wards of tokyo are listed
+struct Focus { int on = -1; const Town* dot = nullptr; bool held = false; int chosen = -1, top = 0; bool wards = false; };
 
 constexpr int kButtonY = 34, kButtonStep = 16, kListY = 158, kListStep = 10, kRows = 15, kScrollX = kW - 5;
 
 struct Chizu {
   Atlas atlas;
-  std::vector<Town> places;  // a to z
+  std::vector<Town> places;  // a to z, wards right after tokyo
   std::vector<string> tags;  // only for places that share a name
   std::bitset<48> open;
+  std::bitset<48 * 256> been;  // prefecture * 256 + town
   Town newest{};
 
   explicit Chizu(string_view text) : places(readPlaces(text, atlas)) {
     // new places go at the end of the file
     if (!places.empty()) newest = places.back();
-    for (const Town& t : places) open.set(t.prefecture);
-    const auto key = [](const Town& t) { return std::tuple(letters(t.name), -t.people, t.lat, t.lon); };
+    for (const Town& t : places) open.set(t.prefecture), been.set(t.prefecture * 256 + t.area, !t.tokyo());
+    const bool grouped = std::ranges::any_of(places, &Town::tokyo);
+    const auto key = [&](const Town& t) {
+      const bool inside = grouped && t.ward();
+      return std::tuple(inside ? "tokyo" : letters(t.name), inside, letters(t.name), -t.people, t.lat, t.lon);
+    };
     std::ranges::sort(places, {}, key);
     const auto repeats = std::ranges::unique(places, {}, key);
     places.erase(repeats.begin(), repeats.end());
@@ -260,6 +280,16 @@ struct Chizu {
       tags.push_back(std::ranges::any_of(places, sameArea) && t.kind != "-" ? t.kind + " " + prefecture : std::ranges::any_of(places, shared) ? prefecture : "");
     }
   }
+
+  // the places in the list, the wards are hidden until tokyo is opened
+  std::vector<int> rows(bool wards) const {
+    const bool all = wards || std::ranges::none_of(places, &Town::tokyo);
+    std::vector<int> out;
+    for (int i = 0; i < int(places.size()); ++i) if (all || !places[i].ward()) out.push_back(i);
+    return out;
+  }
+
+  bool opens(int place) const { return places[place].tokyo() && std::ranges::any_of(places, &Town::ward); }
 
   // an area in pixels of a zoom level
   Box bounds(int area, int level) const {
@@ -318,7 +348,7 @@ struct Chizu {
   void draw(Canvas& c, const View& v, const Scene& scene, const Focus& focus) const;
 };
 
-// pins and names for visited towns, names for prefecture capitals, dots for other large towns
+// pins and names for visited towns, names for prefecture capitals, dots for other large towns, or for all of them at the closest zoom
 // covers a whole area, so nothing jumps around when the view moves
 Scene Chizu::layout(int area, int level, int chosen) const {
   Scene scene;
@@ -339,19 +369,30 @@ Scene Chizu::layout(int area, int level, int chosen) const {
   std::vector<Point> spots;
   const auto find = [&](const Town& t) { return m.find(t.lat, t.lon); };
   const auto crowded = [&](Point p, int gap) { return std::ranges::any_of(spots, [&](Point q) { return std::hypot(p.x - q.x, p.y - q.y) < gap; }); };
+  const bool all = level == kLevels - 1;
+  std::vector<Point> towns;
+  if (all) for (const Town& t : atlas.towns) if (t.kind != "-") towns.push_back(find(t));
   const auto add = [&](Point p) { spots.push_back(p), used.push_back({p.x - 4, p.y - 4, p.x + 5, p.y + 5}); };
+  const auto covers = [](const Box& b, Point p) { return p.x >= b.x0 - 2 && p.x <= b.x1 && p.y >= b.y0 - 2 && p.y <= b.y1; };
   const auto label = [&](Point p, string_view name, Color color, bool force = false) {
     const int w = Canvas::width(name);
     // right of the dot, then left, above, below and the corners when there is no room
+    // where every town has a dot, the place that hides the fewest
+    Point best{};
+    Box taken{};
+    long fewest = -1;
     const int right = p.x + 7, left = p.x - 6 - w, middle = p.x - w / 2;
     for (const auto [x, y] : {Point{right, p.y - 2}, {left, p.y - 2}, {middle, p.y - 11}, {middle, p.y + 7}, {right, p.y - 8}, {right, p.y + 4}, {left, p.y - 8}, {left, p.y + 4}}) {
       const Box b{x - 2, y - 2, x + w + 2, y + 7};
       if (b.x0 < limits.x0 || b.y0 < limits.y0 || b.x1 > limits.x1 || b.y1 > limits.y1 || (!force && std::ranges::any_of(used, [&](const Box& u) { return b.overlaps(u); }))) continue;
-      used.push_back(b);
-      scene.labels.push_back({{x, y}, name, color});
-      return true;
+      const long hidden = std::ranges::count_if(towns, [&](Point q) { return covers(b, q); });
+      if (fewest < 0 || hidden < fewest) best = {x, y}, taken = b, fewest = hidden;
+      if (!fewest) break;
     }
-    return false;
+    if (fewest < 0) return false;
+    used.push_back(taken);
+    scene.labels.push_back({best, name, color});
+    return true;
   };
 
   for (const Mark& pin : scene.pins) add(pin.at);
@@ -371,12 +412,12 @@ Scene Chizu::layout(int area, int level, int chosen) const {
 
   // largest first, well apart and never under a name
   for (const Town& t : atlas.towns) {
-    if (t.people <= 50000) break;
+    const bool large = t.people > 50000;
+    if (!large && !all) break;
     // districts are sometimes in the wrong place
     if (t.kind == "-") continue;
     const Point p = find(t);
-    const auto covers = [&](const Box& b) { return p.x >= b.x0 - 2 && p.x <= b.x1 && p.y >= b.y0 - 2 && p.y <= b.y1; };
-    if (inner.contains(p) && !crowded(p, 24) && std::ranges::none_of(used, covers)) spots.push_back(p), scene.dots.push_back({p, 2, &t});
+    if (inner.contains(p) && !crowded(p, all ? 2 : 24) && std::ranges::none_of(used, [&](const Box& b) { return covers(b, p); })) spots.push_back(p), scene.dots.push_back({p, large ? 2 : 1, &t});
   }
   return scene;
 }
@@ -393,7 +434,11 @@ void Chizu::drawMap(Canvas& c, int level, Point from, Box to) const {
     for (int x = from.x; x < from.x + w; ++x) {
       const int p = m.prefecture(x, y), right = m.prefecture(x + 1, y), below = m.prefecture(x, y + 1);
       const bool lit = open[p], edge = (right && right != p) || (below && below != p);
-      const int color = !p ? (m.coast(x, y) ? Coast : Sea) : edge ? (lit ? LitEdge : DimEdge) : (lit ? Lit : Dim) + (m.at(x, y) - 1) % 5;
+      const int town = p && level == kLevels - 1 ? m.town(x, y) : 0;
+      const bool border = town && ((right && m.town(x + 1, y) != town) || (below && m.town(x, y + 1) != town));
+      const auto visited = [&](int i, int j) { return been[m.prefecture(i, j) * 256 + m.town(i, j)]; };
+      const bool here = town && visited(x, y), rim = here && !(visited(x - 1, y) && visited(x + 1, y) && visited(x, y - 1) && visited(x, y + 1));
+      const int color = !p ? (m.coast(x, y) ? Coast : Sea) : rim ? BeenEdge : edge ? (lit ? LitEdge : DimEdge) : border ? (lit ? LitTown : DimTown) : (here ? Been : lit ? Lit : Dim) + (m.at(x, y) - 1) % 5;
       c.rect(to.x0 + x - from.x, to.y0 + y - from.y, 1, 1, Color(color));
     }
   for (double d = 20; d < 150; d += 2.0 / (1 << level)) {
@@ -415,11 +460,11 @@ void drawPins(Canvas& c, const std::vector<Mark>& pins, Point from, int chosen) 
 }
 
 // what a click on the panel would hit, see Focus
-int panelAt(Point p, int places, int top) {
+int panelAt(Point p, const std::vector<int>& rows, int top) {
   if (p.x < kMapW + 6 || p.x >= kW - 6) return -1;
   if (const int i = (p.y - kButtonY + 1) / kButtonStep; p.y >= kButtonY - 1 && i < 3) return i;
   const int row = (p.y - kListY + 2) / kListStep;
-  return p.y >= kListY - 2 && row < places - top && row < kRows ? 3 + top + row : -1;
+  return p.y >= kListY - 2 && row < int(rows.size()) - top && row < kRows ? 3 + rows[top + row] : -1;
 }
 
 // zoom buttons rest at the first and last level
@@ -427,7 +472,8 @@ bool usable(int button, int level) { return button == 1 ? level < kLevels - 1 : 
 
 void Chizu::drawPanel(Canvas& c, const View& v, const Focus& focus) const {
   constexpr int x = kMapW + 8, w = kPanelW - 12;
-  const int count = int(places.size()), opened = int(open.count());
+  const std::vector<int> rows = this->rows(focus.wards);
+  const int count = int(rows.size()), opened = int(open.count());
   c.rect(kMapW, 0, kPanelW, kMapH, Panel);
   c.frame(kMapW, 0, kPanelW, kMapH, Bevel, Shadow);
   c.text(kMapW + (kPanelW - 3 * Canvas::width("CHIZU")) / 2, 10, "CHIZU", Green, 3);
@@ -445,20 +491,22 @@ void Chizu::drawPanel(Canvas& c, const View& v, const Focus& focus) const {
   c.text(x, 94, "UNLOCKED", Muted);
   c.text(x, 103, (opened < 10 ? "0" : "") + std::to_string(opened) + "/47", White, 2);
   for (int i = 0; i < 47; ++i) c.rect(x + i % 12 * 5, 119 + i / 12 * 5, 4, 4, i < opened ? Green : Off);
-  c.text(x, 148, "VISITED PLACES", Muted);
+  c.text(x, 148, "PLACES VISITED", Muted);
   const int end = std::min(count, focus.top + kRows);
-  for (int i = focus.top; i < end; ++i) {
-    const int y = kListY + (i - focus.top) * kListStep;
+  for (int row = focus.top; row < end; ++row) {
+    const int i = rows[row], y = kListY + (row - focus.top) * kListStep, left = x + (places[i].ward() && focus.wards ? 6 : 0);
     const bool lit = focus.on == i + 3 || focus.chosen == i;
-    c.rect(x, y + 1, 3, 3, lit ? White : Pin);
+    c.rect(left, y + 1, 3, 3, lit ? White : Pin);
     // cut off at the edge, the hint has the full name
     const int edge = count > kRows ? kScrollX - 1 : kW - 2;
-    const auto write = [&](int left, string_view s, Color color) {
-      while (!s.empty() && left + Canvas::width(s) >= edge) s.remove_suffix(1);
-      c.text(left, y, s, color);
+    const auto write = [&](int from, string_view s, Color color) {
+      while (!s.empty() && from + Canvas::width(s) >= edge) s.remove_suffix(1);
+      c.text(from, y, s, color);
     };
-    write(x + 6, places[i].name, lit ? White : Text);
-    if (focus.on == i + 3) write(x + 6 + Canvas::width(places[i].name) + 4, tags[i], Muted);
+    write(left + 6, places[i].name, lit ? White : Text);
+    const int after = left + 6 + Canvas::width(places[i].name) + 4;
+    if (opens(i)) write(after, focus.wards ? "-" : "+", lit ? White : Muted);
+    else if (focus.on == i + 3) write(after, tags[i], Muted);
   }
   if (count <= kRows) return;
   if (end < count) c.text(x, kListY + kRows * kListStep, "+" + std::to_string(count - end) + " MORE", Muted);
