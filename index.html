@@ -32,6 +32,8 @@
   main { flex-grow: 1; padding-top: 64px; }
   main p, footer { color: var(--muted); }
   h1 { margin: 8px 0 44px; color: var(--bright); font-size: 20px; line-height: 28px; font-weight: 400; }
+  main > a { display: inline-block; margin-top: 48px; color: var(--muted); }
+  main > a:hover { color: var(--accent); }
   canvas { display: block; outline: 1px solid var(--line); border-radius: 6px; image-rendering: pixelated; touch-action: none; user-select: none; -webkit-user-select: none; }
   footer { margin-top: 64px; border-top: 1px solid var(--line); font-size: 13px; }
   footer div { gap: 8px 24px; padding-block: 20px; }
@@ -40,6 +42,7 @@
     main { display: flex; flex-direction: column; padding-top: 40px; }
     h1 { margin-bottom: 28px; }
     canvas { align-self: center; border-radius: 0; }
+    main > a { align-self: start; }
   }
   @media (prefers-reduced-motion: no-preference) {
     .home::after { animation: blink 1s step-end infinite; }
@@ -47,7 +50,7 @@
   }
 
   .embedded body { display: grid; place-items: center; overflow: hidden; background: #07110d; }
-  .embedded :is(header, footer, h1, p) { display: none; }
+  .embedded :is(header, footer, h1, p, a) { display: none; }
   .embedded main { width: auto; padding: 0; }
   .embedded canvas { margin: 0; outline: 0; border-radius: 0; }
 </style>
@@ -65,6 +68,7 @@
   <p><span class="accent">$</span> ./chizu places.txt</p>
   <h1>Pixel map of Japan that lights up where I have been.</h1>
   <canvas width="370" height="322" role="img" aria-label="Pixel map of Japan with the visited prefectures in green"></canvas>
+  <a href="../">cd ../</a>
 </main>
 <footer>
   <div>
