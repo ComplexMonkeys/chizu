@@ -1,0 +1,52 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    env:
+      EMSDK_VERSION: 7.0.5
+    steps:
+      - uses: actions/checkout@v7
+      # only the places file
+      - uses: actions/checkout@v7
+        with:
+          repository: ComplexMonkeys/posts
+          token: ${{ secrets.POSTS_TOKEN }}
+          path: posts
+          sparse-checkout: /chizu/places.txt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+      - run: |
+          git clone --depth 1 --branch $EMSDK_VERSION https://github.com/emscripten-core/emsdk ~/emsdk
+          ~/emsdk/emsdk install $EMSDK_VERSION
+          ~/emsdk/emsdk activate $EMSDK_VERSION
+      - run: source ~/emsdk/emsdk_env.sh && make web PLACES=posts/chizu/places.txt
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
